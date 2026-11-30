@@ -20,6 +20,14 @@ the harness and lose anyway: measured in the shipped binary (v2.1.236), the turn
 reads `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ?? 8` and overrides the hook on the *ninth*
 consecutive block. One nudge, recorded in the transcript, is the whole mechanism.
 
+CC11c: THE CLOUD CONTEXT-SIZE WARNING. The dev-process plugin registers
+context_size_warning.py under Stop, and the plugin does not load in a cloud session (CC11b).
+The carried copy of that file sits beside this one, so when `CLAUDE_CODE_REMOTE` is `true`
+and this gate is not itself blocking, `main()` runs it with the same payload and the 300,000
+threshold and passes on what it prints. The environment check is the first statement of that
+path, so a local run is untouched. A crash there fails open with a `systemMessage`. Record:
+docs/doctrine/cloud-sessions.md.
+
 Fails open, but visibly: an unexpected error returns a `systemMessage` and exits 0 rather
 than blocking. A gate that has silently stopped running is worse than no gate, because it
 reads as handled.
@@ -87,6 +95,30 @@ A38: SHIPPED WORK IS NOT JUDGED. A squash merge leaves the branch's own commits 
 ancestry, so a session left on a merged code-first branch was blocked about finished work
 (A32's case 32). See `work_has_shipped`.
 
+PG1: A PLAN ALREADY ON MAIN IS A PLAN. plan_first wanted the branch's first commit to be the
+plan, which a follow-up or results branch of a unit whose plan merged earlier can never be:
+the plan is on main, not on the branch (the CC11c results and CC13 branches, 2026-11-22, each
+blocked at every stop, and the only ways out were rewriting a pushed commit or ignoring the
+block). A `Plan: <path>` line in any commit message of the branch now satisfies the check, when
+the path is a plan file (the plan globs) that exists on the default branch. The line is checked
+against that branch, never trusted: a missing file, a file that is not a plan, an absolute path
+or a `..` path does not count. See `branch_names_plan_on_main`. A `Plan-exempt` trailer is still
+a first-commit exemption only: on any commit it would let a code-first branch skip the plan with
+one late line and no check. Residual, recorded, not solved: the line proves a plan exists on
+main, not that it is this unit's.
+
+PG2: A PROGRAMME UNIT'S PLAN IS ON MAIN BY CONSTRUCTION. PG1 needs the builder to write a
+`Plan:` line, and a programme unit's builder is briefed ad hoc (a planner's brief, the build
+loop, the tick), so the line is easily missing: UX-1's build in social-engine was blocked at
+every stop on 2026-11-24 and put a `Plan-exempt` trailer on its first commit. A branch whose unit
+id is listed in the `units` of a programme in `.claude/programs.json` on the default branch, with
+that programme's `plan` a plan file on the default branch, now passes. The unit id is read from
+the branch name (`loop/<ID>`) and from any commit subject of the branch that starts `<ID>:`. The
+id is only a lookup key: the register and the plan are read from the default branch, never from
+the branch, and the plan path gets PG1's checks (inside the repository, matching the plan globs,
+present on the default branch). See `branch_unit_in_programme`. Residual, recorded, not solved: a
+commit subject that starts with a listed id passes whatever the code does, as `Plan:` does in PG1.
+
 Calibrated by hooks/stop_gate_selftest.py -- a known-positive and a known-negative for
 each check, plus a control proving the harness can report red. Run from CI.
 """
@@ -132,7 +164,26 @@ QUEUE_PATH = ".claude/queue.json"
 # hook. The reason stays in git history for as long as the commit does.
 PLAN_EXEMPT_TRAILER = re.compile(r"^Plan-exempt:[ \t]*(\S.*)$", re.MULTILINE)
 
+# PG1: a follow-up branch of a unit whose plan is already on main names that plan in any commit
+# message. The named path is checked against the default branch, so the line is not a skip.
+PLAN_REFERENCE = re.compile(r"^Plan:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+
+# PG2: a programme unit's id is a lookup key into the register on the default branch. It is read
+# from a commit subject that starts `<ID>:` (UX-3, P4-FU-START-GUARD, CC11c: a lowercase letter may
+# end an id) and from a `loop/<ID>` branch name. Anything else that matches is simply not listed.
+PROGRAMS_PATH = ".claude/programs.json"
+UNIT_SUBJECT = re.compile(r"^([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*):", re.MULTILINE)
+LOOP_BRANCH_PREFIX = "loop/"
+
 CONFIG_RELATIVE_PATH = os.path.join(".claude", "turn-gate.json")
+
+# CC11c: the harness sets CLAUDE_CODE_REMOTE=true in a cloud session. The warning's threshold is
+# the one the plugin's registration passes (plugin/hooks/hooks.json), and its script is the
+# carried copy of plugin/hooks/context_size_warning.py.
+CLOUD_ENV = "CLAUDE_CODE_REMOTE"
+CLOUD_WARNING_SCRIPT = "context_size_warning.py"
+CLOUD_CONTEXT_THRESHOLD = 300_000
+CLOUD_WARNING_TIMEOUT_SECONDS = 20
 
 # A37: how many transcript lines to read for the session's start time. The opening entries
 # carry it; reading further would only make a long session's every Stop slower.
@@ -659,6 +710,119 @@ def has_plan_exempt_trailer(repo_root: str, commit: str) -> bool:
     return code == 0 and PLAN_EXEMPT_TRAILER.search(message) is not None
 
 
+def repo_relative_path(named: str) -> str | None:
+    """`named` as a forward-slash path inside the repository, or None when it could point
+    elsewhere: empty, absolute (including a drive letter), or holding a `..` or empty part."""
+    cleaned = named.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    parts = cleaned.split("/")
+    if not cleaned or cleaned.startswith("/") or re.match(r"[A-Za-z]:", cleaned):
+        return None
+    if ".." in parts or "" in parts:
+        return None
+    return cleaned
+
+
+def plan_paths_named(repo_root: str, base: str) -> list[str]:
+    """PG1: every path a `Plan: <path>` line names in the messages of `base..HEAD`.
+
+    One git call. An empty list also means git could not say, and the ordinary rule applies.
+    """
+    code, messages = git(repo_root, "log", "--format=%B", f"{base}..HEAD")
+    return PLAN_REFERENCE.findall(messages) if code == 0 else []
+
+
+def branch_names_plan_on_main(repo_root: str, base_ref: str, base: str,
+                              globs: tuple[str, ...]) -> bool:
+    """PG1: True when a commit of the branch names, in a `Plan: <path>` line, a plan file that
+    exists on `base_ref`.
+
+    Every condition is checked, none trusted: the path stays inside the repository, it matches
+    the plan globs, and `git cat-file -e <base_ref>:<path>` finds it. A line naming a file that
+    exists only on the branch does not count (the plan must be in git before the code, which
+    the first-commit rule already covers), nor one naming a file that is not a plan. Anything
+    git cannot answer (exit code other than 0) reads as not named: the ordinary rule.
+    """
+    for named in plan_paths_named(repo_root, base):
+        path = repo_relative_path(named)
+        if path is None or not is_plan_file(path, globs):
+            continue
+        code, _ = git(repo_root, "cat-file", "-e", f"{base_ref}:{path}")
+        if code == 0:
+            return True
+    return False
+
+
+def programme_register(repo_root: str, base_ref: str) -> list[dict]:
+    """PG2: the programmes in `.claude/programs.json` as it reads on `base_ref`.
+
+    Read from the default branch, never the working tree: a branch cannot add itself to the
+    register. A missing file, bad JSON, a document that is not an object with a `programs` list,
+    and any entry that is not an object all read as nothing: the ordinary rule.
+    """
+    code, text = git(repo_root, "show", f"{base_ref}:{PROGRAMS_PATH}")
+    if code != 0:
+        return []
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return []
+    programmes = document.get("programs") if isinstance(document, dict) else None
+    if not isinstance(programmes, list):
+        return []
+    return [entry for entry in programmes if isinstance(entry, dict)]
+
+
+def unit_ids_named(repo_root: str, base: str, branch: str) -> set[str]:
+    """PG2: the unit ids a branch claims: `loop/<ID>`, and each commit subject of `base..HEAD`
+    that starts `<ID>:`. One git call. Only lookup keys: nothing here is trusted."""
+    ids: set[str] = set()
+    if branch.startswith(LOOP_BRANCH_PREFIX):
+        ids.add(branch[len(LOOP_BRANCH_PREFIX):])
+    code, subjects = git(repo_root, "log", "--format=%s", f"{base}..HEAD")
+    if code == 0:
+        ids.update(UNIT_SUBJECT.findall(subjects))
+    return ids
+
+
+def branch_unit_in_programme(repo_root: str, base_ref: str, base: str, branch: str,
+                             globs: tuple[str, ...]) -> bool:
+    """PG2: True when the branch's unit is listed in a programme whose plan is on `base_ref`.
+
+    The register is read from `base_ref`; a programme counts when its `units` list holds an id the
+    branch names (`unit_ids_named`) and its `plan` passes PG1's checks: a path inside the
+    repository, matching the plan globs, and found by `git cat-file -e <base_ref>:<path>`. Nothing
+    from the branch is trusted. Anything git cannot answer reads as not listed: the ordinary rule.
+    """
+    programmes = programme_register(repo_root, base_ref)
+    if not programmes:
+        return False
+    ids = unit_ids_named(repo_root, base, branch)
+    if not ids:
+        return False
+    for programme in programmes:
+        units, plan = programme.get("units"), programme.get("plan")
+        if not isinstance(units, list) or not isinstance(plan, str):
+            continue
+        if ids.isdisjoint(unit for unit in units if isinstance(unit, str)):
+            continue
+        path = repo_relative_path(plan)
+        if path is None or not is_plan_file(path, globs):
+            continue
+        code, _ = git(repo_root, "cat-file", "-e", f"{base_ref}:{path}")
+        if code == 0:
+            return True
+    return False
+
+
+def plan_already_on_main(repo_root: str, base_ref: str, base: str, branch: str,
+                         globs: tuple[str, ...]) -> bool:
+    """A plan on the default branch covers the branch: PG1's line or PG2's programme unit."""
+    return (branch_names_plan_on_main(repo_root, base_ref, base, globs)
+            or branch_unit_in_programme(repo_root, base_ref, base, branch, globs))
+
+
 def branch_history(repo_root: str, base: str) -> list[tuple[str, int, list[str]]]:
     """(commit, author date in epoch seconds, files touched) for base..HEAD, oldest first.
 
@@ -762,9 +926,18 @@ def not_the_plan(headline: str, files: list[str], globs: tuple[str, ...], fix: s
     )
 
 
+def plan_on_main_fix(base_ref: str) -> str:
+    """The third way out of a plan_first block (PG1), worded for the block message."""
+    return (f"or, when the unit's plan is already on {base_ref}, name it: "
+            "`git commit --allow-empty -m \"Plan: docs/<its-plan>.md\"` (any commit of the "
+            "branch may carry the line), or, for a unit of a programme in "
+            f".claude/programs.json on {base_ref}, start a commit subject with its id "
+            "(`<ID>: ...`).")
+
+
 def continued_branch_verdict(repo_root: str, base: str, branch: str,
-                             globs: tuple[str, ...],
-                             session_start: float) -> tuple[bool, str | None]:
+                             globs: tuple[str, ...], session_start: float,
+                             base_ref: str) -> tuple[bool, str | None]:
     """A37: judge only this session's commits on a branch an earlier session started.
 
     Returns (judged, reason). judged is False when the branch is not a continued one --
@@ -776,14 +949,17 @@ def continued_branch_verdict(repo_root: str, base: str, branch: str,
     A continued branch passes when a plan is in git before this session's first code
     commit: on any earlier commit, or on a plan-only commit this session made first. Its
     first code commit may also carry a `Plan-exempt:` trailer. A session that has
-    committed nothing on the branch passes: what is there is not its to fix.
+    committed nothing on the branch passes: what is there is not its to fix. PG1: a
+    `Plan: <path>` line in any commit message of the branch, naming a plan file that is on
+    `base_ref`, counts like a plan already in git; PG2: so does a unit of a programme whose plan
+    is on `base_ref`.
     """
     history = branch_history(repo_root, base)
     cutoff = int(session_start)  # git author dates are whole seconds
     if not history or all(author_date >= cutoff for _, author_date, _ in history):
         return False, None
 
-    plan_seen = False
+    plan_seen = plan_already_on_main(repo_root, base_ref, base, branch, globs)
     for commit, author_date, files in history:
         if author_date < cutoff:
             plan_seen = plan_seen or any(is_plan_file(path, globs) for path in files)
@@ -800,7 +976,8 @@ def continued_branch_verdict(repo_root: str, base: str, branch: str,
             "plan, and no commit before it on the branch carries one.",
             files, globs,
             f"commit the plan doc on its own and rebase it in front of {commit[:8]}, or "
-            "record a deliberate skip with a `Plan-exempt: <reason>` trailer on that commit.",
+            "record a deliberate skip with a `Plan-exempt: <reason>` trailer on that commit, "
+            + plan_on_main_fix(base_ref),
         )
     return True, None
 
@@ -819,7 +996,10 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
     already shipped (A38, see `work_has_shipped`). A branch an earlier session started is
     judged on this session's commits only (A37, see `continued_branch_verdict`). A plan
     commit may also carry the one queue entry that queues its own unit (SG1, see
-    `is_plan_commit`).
+    `is_plan_commit`). A `Plan: <path>` line in any commit message, naming a plan file that
+    is already on the default branch, also satisfies it (PG1, see `branch_names_plan_on_main`),
+    as does a unit of a programme in `.claude/programs.json` on the default branch whose plan is
+    there (PG2, see `branch_unit_in_programme`).
     """
     branch = current_branch(repo_root)
     if branch is None or branch in resolve_protected_branches(config, default_branch):
@@ -851,7 +1031,7 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
     globs = plan_globs(config)
     if session_start is not None:
         judged, reason = continued_branch_verdict(repo_root, base, branch, globs,
-                                                  session_start)
+                                                  session_start, base_ref)
         if judged:
             return reason
 
@@ -866,6 +1046,10 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
     if has_plan_exempt_trailer(repo_root, first):
         return None
 
+    # PG1: a follow-up branch whose unit's plan is already on main. PG2: a programme unit's too.
+    if plan_already_on_main(repo_root, base_ref, base, branch, globs):
+        return None
+
     code, shown = git(repo_root, "show", "--name-only", "--format=", first)
     first_files = [line for line in shown.splitlines() if line.strip()]
     if first_files and is_plan_commit(repo_root, first, first_files, globs):
@@ -875,7 +1059,8 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
         f"The first commit on '{branch}' ({first[:8]}) is not the plan.",
         first_files, globs,
         "write the plan doc and rebase it to the front, or record a deliberate "
-        "skip with a `Plan-exempt: <reason>` trailer on that first commit.",
+        "skip with a `Plan-exempt: <reason>` trailer on that first commit, "
+        + plan_on_main_fix(base_ref),
     )
 
 
@@ -995,8 +1180,58 @@ def evaluate(payload: dict) -> dict | None:
     }
 
 
+def cloud_warning_script() -> str | None:
+    """The context-size warning script: beside this file (an adopter's `.claude/hooks/`), else
+    the plugin's own copy (dev-process, where this file is `hooks/stop_gate.py`)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for directory in (here, os.path.join(here, "..", "plugin", "hooks")):
+        candidate = os.path.normpath(os.path.join(directory, CLOUD_WARNING_SCRIPT))
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def cloud_context_warning(payload: dict) -> dict | None:
+    """Run the carried context-size warning for a cloud session and return its document, or
+    None to stay silent. Fails open with a `systemMessage`; the caller checks the environment."""
+    script = cloud_warning_script()
+    if script is None:
+        return {"systemMessage": f"Cloud context-size warning not found ({CLOUD_WARNING_SCRIPT})."
+                                 " Not blocking."}
+    try:
+        result = subprocess.run(
+            [sys.executable, script, "--threshold", str(CLOUD_CONTEXT_THRESHOLD)],
+            input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
+            timeout=CLOUD_WARNING_TIMEOUT_SECONDS, check=False,
+        )
+        output = result.stdout.strip()
+        return json.loads(output) if output else None
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"systemMessage": f"Cloud context-size warning failed to run: {exc!r}. "
+                                 "Not blocking."}
+
+
+def combine(gate: dict | None, warning: dict | None) -> dict | None:
+    """One document from the gate's (never a block here) and the warning's. A block from the
+    warning wins; the two `systemMessage` lines are kept."""
+    if warning is None:
+        return gate
+    if gate is None:
+        return warning
+    messages = [m for m in (gate.get("systemMessage"), warning.get("systemMessage")) if m]
+    merged = dict(warning)
+    if messages:
+        merged["systemMessage"] = " ".join(messages)
+    return merged
+
+
 def main() -> None:
-    document = evaluate(json.load(sys.stdin))
+    payload = json.load(sys.stdin)
+    document = evaluate(payload)
+    if os.environ.get(CLOUD_ENV) == "true" and (
+        document is None or document.get("decision") != "block"
+    ):
+        document = combine(document, cloud_context_warning(payload))
     if document is not None:
         print(json.dumps(document))
 

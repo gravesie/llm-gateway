@@ -80,8 +80,13 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 
 GH_TIMEOUT_SECONDS = 10
+
+# CC11c: the harness sets this to "true" in a cloud session and leaves it unset locally.
+CLOUD_ENV = "CLAUDE_CODE_REMOTE"
+UK_ZONE = "Europe/London"
 
 CONFIG_RELATIVE_PATH = os.path.join(".claude", "queue.json")
 
@@ -92,30 +97,32 @@ DISTRIBUTION_CHECKER_RELATIVE_PATH = os.path.join("scripts", "check_distribution
 DISTRIBUTION_TIMEOUT_SECONDS = 45
 
 
-def _opening_checks(repo_root: str | None) -> str:
+def _model_check(number: int) -> str:
     return f"""\
-Standing session-opening checks for this project. Do these BEFORE your first \
-substantive action, in your first response, above everything else. Keep the whole thing \
-to three short lines — it is a preamble, not a report.
+{number}. MODEL CHECK. State the model you are running on and whether it fits this task, by \
+the routing in "Model routing" of the operating principles you already hold. Say "stay" or \
+name the tier to switch to, in one line. You cannot change the model yourself — Pete does, \
+with /model."""
 
-1. MODEL CHECK. State the model you are running on and whether it fits this task. \
-Routing: Opus or Fable for architecture, security-sensitive code, hard debugging and \
-planning; Sonnet for ordinary feature, CRUD and spec-driven build work; Haiku for ops, \
-deployment help, status and planning chat. Say "stay" or name the tier to switch to, in \
-one line. You cannot change the model yourself — Pete does, with /model.
 
-2. REMOTE CONTROL. If this session is not already remote-controlled, tell Pete to type \
+def _remote_control_check(number: int) -> str:
+    return f"""\
+{number}. REMOTE CONTROL. If this session is not already remote-controlled, tell Pete to type \
 /remote-control so he can pick the session up from his phone. It is an interactive \
 slash command with a confirm dialog — you cannot enable it for him, and there is no \
 setting behind it. One line. Skip this line entirely if the session is already \
-remote-controlled.
+remote-controlled."""
 
-3. RESUME STATE. If this project has a resume-state memory file, read it before \
+
+def _resume_state_check(number: int) -> str:
+    return f"""\
+{number}. RESUME STATE. If this project has a resume-state memory file, read it before \
 planning anything, so you start from the last session's hand-off rather than \
-re-deriving it.
+re-deriving it."""
 
-{_sidebar_line(repo_root)}
 
+def _work_rules(repo_root: str | None) -> str:
+    return f"""\
 Then, for the work itself:
 
 - One session = one work unit = one PR. Do not roll a second job into this session; \
@@ -135,6 +142,79 @@ literally rather than judging importance case by case.
 - Merging to main is the deploy. Never SSH to production to deploy. Merging requires an \
 explicit go from Pete in this session, unless the Flow check says Flow.
 """
+
+
+def _opening_checks(repo_root: str | None, cloud: bool = False) -> str:
+    if cloud:
+        # A cloud session has no desktop app: no Remote Control to type, no sidebar to file
+        # into. Only the two checks that still mean something, renumbered.
+        return (
+            "Standing session-opening checks for this project. Do these BEFORE your first "
+            "substantive action, in your first response, above everything else. Keep the "
+            "whole thing to two short lines — it is a preamble, not a report.\n\n"
+            + _model_check(1) + "\n\n" + _resume_state_check(2) + "\n\n"
+            + _work_rules(repo_root)
+        )
+    return (
+        "Standing session-opening checks for this project. Do these BEFORE your first "
+        "substantive action, in your first response, above everything else. Keep the whole "
+        "thing to three short lines — it is a preamble, not a report.\n\n"
+        + _model_check(1) + "\n\n" + _remote_control_check(2) + "\n\n"
+        + _resume_state_check(3) + "\n\n" + _sidebar_line(repo_root) + "\n\n"
+        + _work_rules(repo_root)
+    )
+
+
+# ------------------------------------------------------------------ the cloud stamp
+
+
+def running_in_cloud() -> bool:
+    """True in a Claude Code cloud session: the harness sets CLAUDE_CODE_REMOTE=true there and
+    leaves it unset locally (docs/doctrine/cloud-sessions.md)."""
+    return os.environ.get(CLOUD_ENV) == "true"
+
+
+def cloud_stamp(now: datetime | None = None) -> str:
+    """The first-reply date-and-time instruction, in UK time.
+
+    Locally the plugin's UserPromptSubmit hook gives the model the time of the first prompt;
+    the plugin does not load in cloud (CC11b), so the carried SessionStart hook does it, at
+    session start. UK time because Pete is in the UK and a container's own clock is UTC. If the
+    zone database is missing (a slim container), UTC, labelled as UTC: a wrong zone written as
+    the UK's would be worse than an honest one.
+    """
+    moment = now or datetime.now(UTC)
+    try:
+        from zoneinfo import ZoneInfo
+        moment = moment.astimezone(ZoneInfo(UK_ZONE))
+        label = f"UK time, {moment.strftime('%Z')}"
+    except Exception:  # noqa: BLE001 -- ZoneInfoNotFoundError, ImportError: either way UTC
+        moment = moment.astimezone(UTC)
+        label = "UTC"
+    return (
+        "First reply of this session. Pete's standing rule: the very first line of your "
+        "reply is the current date and time to the second, so sessions can be put in "
+        f"sequence. It is {moment.strftime('%Y-%m-%d %H:%M:%S')} ({label}, read from the "
+        "system clock when the session started). Write it as that first line, above "
+        "everything else, including the session-opening preamble. Do this once; do not "
+        "repeat it on later turns."
+    )
+
+
+def session_source() -> str | None:
+    """The SessionStart `source` (startup, resume, clear, compact) from stdin, or None.
+
+    Read only in a cloud session, so a local session never touches stdin. A compaction
+    re-fires SessionStart mid-session, and a "first reply" stamp there would be wrong.
+    """
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return None
+        payload = json.loads(sys.stdin.read() or "{}")
+    except (OSError, ValueError):
+        return None
+    source = payload.get("source") if isinstance(payload, dict) else None
+    return source if isinstance(source, str) else None
 
 
 class GateError(Exception):
@@ -569,7 +649,11 @@ def render_distribution_section(repo_root: str) -> str:
 def evaluate() -> dict:
     """Build the SessionStart output. Always returns a document -- never fails closed."""
     repo_root = repo_root_of(hook_directory())
-    context = _opening_checks(repo_root)
+    cloud = running_in_cloud()
+    context = _opening_checks(repo_root, cloud=cloud)
+    if cloud and session_source() != "compact":
+        # First, because past the harness's 10,000-character cap only the start survives.
+        context = cloud_stamp() + "\n\n" + context
 
     if repo_root:
         context += render_staleness_section(repo_root)
