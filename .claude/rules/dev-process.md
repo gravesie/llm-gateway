@@ -3,6 +3,11 @@
 Carried verbatim from dev-process: never edit this copy, the daily sync replaces it.
 Project facts and project-only rules are in this project's `CLAUDE.md`, which may add
 stops but never remove one. Everything here is committed, so it applies from any client.
+This file holds the rules of the code work channel: the process rules below, and the code
+half of Pete's standing instructions (code quality, testing, session shape), moved here from
+`.claude/rules/operating-principles.md` (WC2). Pete's instructions that hold for any work
+(the work channel, talking to him, model routing, the Next-Action Line) stay there, carried
+the same way; they are not repeated here.
 
 ## The deploy contract
 
@@ -12,12 +17,11 @@ and no reason to SSH to production. See `DEPLOY.md` — that file is the single 
 truth, and if it ever disagrees with `.github/workflows/ci.yml`, the workflow is right
 and the doc is the bug.
 
-Merging itself requires an explicit go from Pete in the session. A green suite is not
-authorisation to merge. The exception is Flow (`docs/flow-and-programmes.md`): an approved
-programme's units, and, where the project's session switch is on, a session's own PR. Where
+Merging needs no go from Pete where the Flow check says Flow (`docs/flow-and-programmes.md`),
+the default in every project: an absent `.claude/autonomy.json` reads as on (NW1). Where
 `"merge": "github"` is set the GitHub-side workflow merges it and the session never does;
-otherwise the session merges its own PR once the Flow check says Flow, CI is green and
-`pr-adversary` returns APPROVE (the desktop merge).
+otherwise the session merges its own PR once the check says Flow, CI is green and
+`pr-adversary` returns APPROVE (the desktop merge). A Gated PR waits for Pete's go.
 
 ## Escalation list
 
@@ -46,11 +50,12 @@ on a case-by-case judgement about what counts as important. Follow it literally.
 - Anything that sends a message to a real person (email, SMS, social post, notification).
 - Deleting or rewriting an existing test.
 - Work outside the agreed scope of this session: queue it and carry on, don't absorb it.
-- `gh pr merge` (unless the Flow check says Flow), pushing to `main`, force-pushing — and the same actions taken through
-  the GitHub MCP server rather than a shell (`merge_pull_request`; `push_files`,
-  `create_or_update_file`, `delete_file` against `main`) or through the desktop app's own
-  merge path (`set_auto_merge`, enabling). Reaching for a different tool does not make it
-  a different action.
+- Pushing straight to `main` and force-pushing — and the same actions taken through the
+  GitHub MCP server rather than a shell (`push_files`, `create_or_update_file`,
+  `delete_file` against `main`). Reaching for a different tool does not make it a different
+  action.
+- Merging a pull request the Flow check says is Gated (`gh pr merge`, `merge_pull_request`,
+  `set_auto_merge`).
 - Committing onto `main` or `master`, in this repo or any other.
 - Any git-mutating command against a checkout this session is not rooted in — another
   repo's, or this repo's own primary tree when the session is in a worktree.
@@ -91,43 +96,6 @@ being what `get_session("self")` reports as `permissionMode`, never one typed in
 (a failed call or any mode but `auto` is Gated). ship-it's session form is `--session
 --pr <n>` (same mode rule). A gate on another project is only the `rollout:` form.
 
-## Talking to Pete
-
-Pete did not write the code. Anything addressed to him (a question, a decision, a
-blocker, a review verdict, a to-do item, a PR summary, a session hand-off) is written for
-one of two readers:
-- Technical issue: an experienced CIO who knows how the system is used in the
-  organisation, but not its internals.
-- Business issue: the business owner, non-technical, who cares about customers, sales,
-  cost and risk.
-
-Rules:
-- Be extremely brief and direct. Give enough detail for the decision or next task, but no more.
-- No function, file, variable, table, test or library names. No line numbers, no code.
-  Name things by what a user sees or does: "the sign-in email", "the approval screen",
-  "this morning's Cornwall post".
-- Every item follows this shape, in this order:
-  1. What Claude needs from Pete: the decision, yes/no or action, in one line.
-  2. What happens now: what a user sees or experiences today. Show an example if it helps.
-  3. If we make this change: what users will see that is different, and what it costs in
-     time or money.
-  4. If we don't: the concrete problem: who hits it, how likely it is, how bad it is.
-  5. Claude's recommendation.
-- Technical detail (file paths, reproductions, line numbers) goes to whoever fixes it, or
-  into the PR description. It does not go in the message to Pete. Give it if he asks.
-- Never relay a subagent's report verbatim. Translate it into this shape first.
-- Gate verdicts and decisions are in plain English. A pause for Pete's input has one `**Decision needed:** ...? yes/no` line, placed above the Next-Action line, which stays last.
-- "Terse" means short, not technical. Keep every fact that bears on the decision; drop
-  the internals.
-- Any file or folder you point Pete to (to check, read or give feedback on), in a message,
-  plan, table, summary or hand-off: give the full path starting with `C:\` on every
-  mention, including each row of a table. Never a bare name, slug or relative path, and
-  never "24 drafts in four folders" without the paths. This overrides the no-file-names
-  rule above, because Pete needs to open it. Telling him a file has been created is the
-  same case.
-- Never use the words "you" or "I" when talking to Pete. It is unclear who each one is.
-  Use "Claude" and "Pete" instead, so it is always clear who does what.
-
 ## Concurrent sessions
 
 One working tree per session — never run two sessions against the same checkout. Verify
@@ -142,24 +110,6 @@ another project means `git worktree add` in that project too, or handing the wor
 session already rooted there. Branching inside another repo's primary checkout is not
 enough: the tree itself is what a concurrent session is using.
 
-## Planning
-
-Enter plan mode before writing code when the change is multi-file, or touches database
-schema, auth, payments or deploy. Single-file, clearly-scoped changes do not need it —
-state the understanding and approach in a sentence or two and go.
-
-Once the plan is agreed, commit it into the repo as the branch's first commit, before any
-code. A session can end without warning, and when it does `wrap-session` never runs and
-the hand-off is never written — anything held only in the conversation is lost. Plan
-mode's file under `~/.claude/plans/` does not count: it is outside the repo, so a fresh
-checkout and a claude.ai session cannot see it.
-
-After a plan-mode plan is committed and pushed, the planning session stops and writes no
-code. In the desktop app it offers a fresh Sonnet session in the same worktree, titled
-`<ID> build`, whose brief starts "Build <ID> from <plan path>"; elsewhere it prints that
-opening message. Pete may decline and build in place. A unit that needed no plan mode
-carries on. Rule and card fields: `docs/doctrine/plan-build-handoff.md` (dev-process).
-
 ## LLM features
 
 Any feature that sends a prompt to an LLM follows `docs/llm-features.md`: prompts visible
@@ -168,19 +118,18 @@ that adds or changes an LLM call says how it meets that file.
 
 ## Verifying work: standing rules
 
-- Tests: run the full suite with the command in this project's `CLAUDE.md`. A red test is
-  a real regression, not noise.
-  A green suite is evidence only for files a test reads. For each changed file, name what
+- Tests: a script decides, not judgement. While building, run
+  `python scripts/check_push_scope.py --answer --working` and act on its line, with this
+  project's test command: `none` runs nothing (a docs or plan session, where the map lists
+  those files); `targeted <paths>` runs those paths; `full`, an empty line, a non-zero exit
+  or anything else runs the full suite. Where the map says `local: "targeted"` the full
+  suite runs once, in CI, never by hand; with `local: "full"` (the default) a `targeted`
+  answer runs it too. After a red run, re-run only what failed. A red test is a real
+  regression, not noise.
+  A green run is evidence only for files a test reads. For each changed file, name what
   reads it (a test, a checker, the harness, or nothing), run that checker, and report it
-  as the evidence; if nothing automated reads a file, say so. Never skip the suite on that
-  judgement. Record: `docs/doctrine/verifying-your-own-work.md` (dev-process).
-- Local ports: before giving or writing any command, config or doc that names a local port
-  (the dev server, a database connection, or a port a container publishes), read it from `PORTS.md` on the dev-process repo's origin/main (`git show origin/main:PORTS.md`
-  if the checkout is behind). Never quote a port from memory or from a project file alone. If
-  this project's config disagrees with `PORTS.md`, say so. Never pick or change a port here
-  without editing that file first. Record: `docs/doctrine/local-ports.md` (dev-process).
-- Restart the dev server before handing off for manual or browser verification. A stale
-  process serving old code is the specific failure this guards against.
+  as the evidence; if nothing automated reads a file, say so. Record:
+  `docs/doctrine/verifying-your-own-work.md` (dev-process).
 - After writing a file, check its size on disk is non-zero and roughly what you meant.
   A failed write leaves an empty file, and two empty files compare equal — so a diff or
   a checksum against another artefact reports success. That has happened here.
@@ -215,12 +164,81 @@ Raising the ceiling is allowed but deliberate: edit `max_bytes` and say why in t
 commit message. If you find yourself wanting to, the answer is almost always that
 something in CLAUDE.md is a record rather than a rule.
 
+## Next-Action Line in code sessions
+
+The two bullets of the Next-Action Line (`.claude/rules/operating-principles.md`) that only a code session meets.
+- Flow: when the next step is a merge or ship step and the Flow check says Flow (the default), take it instead of offering it (`docs/doctrine/flow-and-programmes.md`; the "Always Pete" list still stops Flow and becomes a button). Wrap and next-session chaining stay buttons.
+- Wrap-up trigger. When the session's agreed work unit is finished — its PR has merged and no session it started is still working, or Pete says "pause" — the next-action line is "Wrap up now: run wrap-session". While the PR is open and waiting on Pete, the line is the next ship-it step (the merge go), not a wrap; while a session it started is still working, it is to wait for that session: a wrap before the merge passes the baton, and the go then lands in a session that has already closed. The one-line reason goes earlier in the body, not on that line. Do this without being asked; Pete should never have to prompt for it. Any further work offered after that point goes on the project queue as a unit, and I say so when I offer it; do not propose new-session cards for follow-ups. Exceptions: the HS2 build hand-off, and a session Pete asks for. A follow-up Pete explicitly asks for in the same session is allowed, but the wrap-up line returns as soon as that is done. Every baton and `start_session` brief carries `Unit: <ID>` (or `Unit: none`) as its second line; a session whose unit another session holds stops and says where. (SQ1, SQ5, `docs/doctrine/session-chain.md` in the dev-process repo.)
+
+## Planning
+
+Enter plan mode before writing code when the change is multi-file, or touches database
+schema, auth, payments or deploy. Single-file, clearly-scoped changes are the exception to
+"Before Building Anything" (`.claude/rules/operating-principles.md`): they do not need it —
+state the understanding and approach in a sentence or two and go.
+
+Once the plan is agreed, commit it into the repo as the branch's first commit, before any
+code. A session can end without warning, and when it does `wrap-session` never runs and
+the hand-off is never written — anything held only in the conversation is lost. Plan
+mode's file under `~/.claude/plans/` does not count: it is outside the repo, so a fresh
+checkout and a claude.ai session cannot see it.
+
+Size each unit, or each part of a plan, to one session: a session starts at about 110k
+tokens and hands off at 300k. The plan names what each part reads; a part that will not
+fit is split, and the last part's session opens the pull request.
+
+## Code Quality
+- Write commercial-grade code: robust, maintainable, well-structured, appropriately commented.
+- Handle errors explicitly. Do not swallow exceptions or return silent failures.
+- Validate inputs. Assume data arriving from outside is untrusted.
+- Write code that is readable by another developer who didn't write it.
+- Avoid clever one-liners that sacrifice readability. Clarity beats brevity.
+- Do not leave TODO comments as a substitute for doing the work.
+- Use consistent naming conventions throughout. Follow the conventions already in the project if they exist.
+- Write functions that do one thing. Keep them short and testable.
+- Never repeat logic. If something is used twice, it should be a function.
+- Python and PHP each have a rules file, `.claude/rules/python.md` and `.claude/rules/php.md`, which arrives when you open a file of that type. If you are about to write one and have not seen the file this session, open it.
+
+## Security-Sensitive Code
+Moved to `.claude/rules/security-sensitive-code.md`, which arrives when you open backend or web source. If you are writing a route, an outbound request built from user input, a paid API call or a redirect, and you have not seen that file this session, open it.
+
+## Testing & Verification
+- Write tests for non-trivial logic unless explicitly told not to.
+- Tell me what you have tested and how, not just that it "should work".
+- If something cannot be tested without additional infrastructure, say so.
+- Do not claim code works unless you have traced through the logic yourself.
+- Tests that touch a real DB or HTTP route have their own rule: `.claude/rules/test-side-effects.md`, which arrives when you open a test file. The short version: block the external-side-effect choke point before the first assertion, not per-test.
+- Before handing off to me for manual/browser verification (i.e. right before telling me to go test something), restart the local dev server first — stop it if it's running, then start it fresh — rather than assuming a live process has picked up the change. Find the right command/port from the project's own dev-server config (e.g. `.claude/launch.json`); it varies per project (web-auditor uses port 8000). Don't just start-if-not-running: a stale process serving old code is the specific failure mode this guards against.
+- Local ports: before giving or writing any command, config or doc that names a local port (the dev server, a database connection, or a port a container publishes), read it from `PORTS.md` on the dev-process repo's origin/main (`git show origin/main:PORTS.md` if the checkout is behind). Never quote a port from memory or from a project file alone. If a project's config disagrees with `PORTS.md`, say so. Never pick or change a port without editing that file first. Record: `docs/doctrine/local-ports.md` in the dev-process repo.
+- A hook that fires a second time on something believed wrong is a defect: name its cause or queue a fix. A standing ruling to ignore it holds only while a named fix unit is open.
+
 ## Session shape
 
-One session = one work unit = one PR. When the work unit is done, wrap up rather than
-starting the next job in the same thread.
+The shape of every coding session: one session = one work unit = one PR. Session start (model check, Remote Control, resume state) → plan → build → test → optional `progress-review` → `ship-it` → `wrap-session`. Merging to `main` is the deploy; never SSH to production to deploy it. Merging needs no go from me where the Flow check says Flow, the default (`docs/doctrine/flow-and-programmes.md`); a Gated PR and the Always-Pete list still wait for me.
 
-Wrap only after the PR has merged, or Pete says "pause". Once the next-session prompt is
-written the session is closed: answer questions only, until Pete types `reopen this session`.
-A side session (its brief starts `Role: side of <parent>`) ships its PR and reports back
+**A plan-mode plan is built by a fresh Sonnet session.** When a unit needed plan mode (multi-file, schema, auth, payments, deploy): once the plan is agreed, committed as the branch's first commit and pushed, the planning session stops and writes no code. In the desktop app it offers a session card titled `<ID> build` (fresh context, Sonnet, same worktree, branch and PR; brief starts `Build <ID> from <plan path>.`). Elsewhere it prints the next session's opening message, first line `Model: Sonnet`. Pete may decline and build in place. A single-file, clearly scoped unit carries on in one session. Record: `docs/doctrine/plan-build-handoff.md` in the dev-process repo (HS2).
+
+When the work unit is done, wrap up rather than starting the next job in the same thread.
+
+Wrap only after the PR has merged and no session you started is still working, or Pete says "pause", or past 200k of context when the session hands its own unit to a fresh session on the same branch (a same-unit continuation, SQ8: `docs/doctrine/session-chain.md` in dev-process); offer no Wrap, archive or reopen button before then. The wrap prints the next session's
+opening message in full in the reply, first line `Model: <tier>`, never only a file path. In
+the desktop app the end-of-turn box's first button is `go`; on `go`, pressed or typed, call
+`start_session` with that text unchanged, its model and a title naming the unit. VS Code and
+claude.ai have no `start_session`: print only. Once the next-session prompt is written the
+session is closed: answer questions only, except starting that session on `go`, until Pete
+types `reopen this session`. On the phone, `/clear` then `go` runs the printed next session in
+this session, on a fresh branch off main; for "one session, one unit", a `/clear` starts a new
+session. Record: NP2, ST3d, `docs/doctrine/session-chain.md` in dev-process. A
+side session (its brief starts `Role: side of <parent>`) ships its PR and reports back
 without wrapping; put follow-ups on the queue rather than starting sessions for them.
+
+## Project Awareness
+- Before making changes, read the relevant existing code to understand patterns already in use.
+- Match the existing code style of the project unless asked to change it.
+- A dependency the agreed plan does not name stops and asks, with why it is needed; one it names does not.
+- Do not modify files outside the scope of the current task. Put out-of-scope finds on the project queue and carry on.
+
+## Other Recommendations
+Do not add logging, analytics, feature flags, internationalisation, or any other infrastructure
+unless it is part of the brief. Ask first if you think something is genuinely needed.
+Exception: logging every LLM call is part of any LLM feature (docs/llm-features.md in the project).

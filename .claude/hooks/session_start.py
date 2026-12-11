@@ -139,8 +139,8 @@ fresh Sonnet session to build it (or print its opening message), unless Pete dec
 - The escalation list (`.claude/rules/dev-process.md`, or CLAUDE.md where a project has not \
 taken that file) governs what you do unattended and what stops and asks. Follow it \
 literally rather than judging importance case by case.
-- Merging to main is the deploy. Never SSH to production to deploy. Merging requires an \
-explicit go from Pete in this session, unless the Flow check says Flow.
+- Merging to main is the deploy. Never SSH to production to deploy. Merging needs no go \
+from Pete where the Flow check says Flow, which is the default; a Gated PR waits for his go.
 """
 
 

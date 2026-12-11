@@ -39,6 +39,9 @@ Fixed. Change only on Pete's explicit go in the session. Anything not listed her
 Every response, in every session, ends with exactly one line containing ONLY the recommended next action — nothing else on that line, no chat, no explanation (that belongs earlier in the response body).
 - Use the client's own light/suggested-action text mechanism for this if one is available.
 - Desktop app: every reply, including short answers, ends with the end-of-turn box (`wrap_up`); its first button's message is the next-action text verbatim. Pete can always type something else instead. A Stop hook (`next_prompt_button.py`) sends back a desktop reply that has no button, once per turn.
+- Exception: a programme hub's turns while it runs; its final report ends with the box (`docs/doctrine/programme-hub.md` in the dev-process repo).
+- Exception: a session nobody has typed into (a scheduled run such as a programme tick, or a session another session started, until Pete types in it) needs no button; the hook does not ask for one.
+- Exception: a read-only session (wrapped, or handed to a build session) may end with the box's recap alone; the next step lives in the live session.
 - Where there are no buttons (VS Code), the last line of the response body is that next-action text, verbatim, with nothing after it.
 - This is always possible in some form — never skip it.
 

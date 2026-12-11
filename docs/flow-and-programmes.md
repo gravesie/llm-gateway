@@ -15,6 +15,13 @@ one session's own PR on a `flow/<slug>` branch in a project whose session switch
 (`"sessions": "flow"` in `.claude/autonomy.json`, read from `main`; see "The check"). Every
 other session follows the escalation list in `CLAUDE.md` unchanged.
 
+**The switch is on by default** (NW1, Pete, 2026-12-06: no site has real users yet). A
+project with no `.claude/autonomy.json` on `main` reads as `"mode": "programs"`,
+`"sessions": "flow"`, `"deploys": "flow"`: its session PRs merge on green CI and a
+`pr-adversary` APPROVE with no go. A file that is present decides instead. Unreadable or
+invalid, it is Gated. Any value other than the Flow one, or a missing key, is off for that
+switch. The one-line way back is "The kill switch" below.
+
 ## The check
 
 The loop works `.claude/queue.json` unit by unit. Before **every** merge it runs
@@ -35,8 +42,9 @@ answer is the mode for that one merge, never cached.
 
 **A session's own PR** is judged by `check_autonomy.py --session --pr <n>` (CI:
 `--ci --pr <n> --head flow/<slug>`): no unit, no programme, the PR's diff is the scope.
-Gated if any of: the autonomy file is not `"mode": "programs"` with `"sessions": "flow"`;
-the deploying-CI rule (not applied where the file says `"deploys": "flow"`), and the
+Gated if any of: the autonomy file is present and is not `"mode": "programs"` with
+`"sessions": "flow"` (an absent file counts as both); the deploying-CI rule (not applied
+where the file says `"deploys": "flow"`, or is absent), and the
 permission-mode and override rules above; a protected path; an always-Pete path (a path
 component such as `payments`, `billing`, `secrets`, `credentials`, `email`, `notifications`,
 a `.env*`, `*.pem` or `*.key` file, or a prefix in the project's own `always_pete_paths`
@@ -79,7 +87,9 @@ renumbered; an insert takes a letter (`M31a`).
 `check_autonomy.py --session --pr <n> --permission-mode <mode>`; on Flow it runs
 `pr-adversary` on the PR and watches CI, and on APPROVE and green it runs `gh pr merge <n>
 --squash --delete-branch`, confirms `mergedAt`, and watches `main`'s CI. On Gated, BLOCK, red
-or a refused merge it says why in plain words and stops for Pete's go. The check needs no
+or a refused merge it says why in plain words and stops for Pete's go. The local reviewer
+applies on this route only; where `"merge": "github"` the workflow's reviewers are the only
+review (one gate per merge route, below). The check needs no
 `"merge": "github"`: that key is the GitHub-side switch only. A tick (an unattended
 scheduled run) never merges from the desktop: the app's classifier refused it
 (`harness-limits.md`), so ticks keep the GitHub-side merge. ship-it carries this path from
@@ -112,6 +122,23 @@ merges either. Plan: dev-process `docs/flow-mode-programmes-plan-V0-7.md`.
   see a payment or messaging change in a blandly named file. Every reviewer prompt, unit or
   session, also carries: BLOCK if a dependency is added that the plan does not name, or an
   existing test is deleted or rewritten and the plan does not say so.
+- **One gate per merge route (ST10).** The route is the repo's `"merge"` key on `main`. Where
+  it is `"github"`, the workflow's reviewers are the only review of a PR it merges: the build
+  loop does not run `pr-adversary` on that PR. It waits on the PR: once a minute it reads one
+  word from `flow_verdict.py wait` (`merged`, `blocked`, `passed`, `no-reviewer` or
+  `waiting`; the workflow's runs file under `main`, so a branch filter finds none). Every
+  comment the workflow posts names the head it judged on line 2 (`Head: <sha>`), and only a
+  comment for the PR's current head counts. A blocked PR gets one fix round, pushed once
+  (build-loop step e). A PR the workflow leaves
+  for Pete before any reviewer runs (Gated, or `flow: hold`) gets one local `pr-adversary`
+  run instead, so no PR goes to Pete unreviewed. Why: espo-crm CRM-3 merged on the workflow's
+  pass, the local run said BLOCK seven minutes later, and its fix sat on a branch nobody
+  merged. Record: `decisions-taken.md`.
+- **Reviewer permissions.** The review job's token reads `contents`, `checks`, `actions` and
+  `statuses` and writes only `pull-requests` (the report comment): `pr-adversary` reads CI for
+  the head as its baseline and got HTTP 403 without them. The PR description (`pr-body.txt`)
+  and the head sha are in the prompt. The merge decision still reads only the reviewer jobs'
+  results.
 - **The merge** needs every reviewer PASS, uses the App's token (so `main`'s CI runs after
   it) and `--match-head-commit`, so a later push is refused, not merged. Any BLOCK or failed
   job: no merge, the label `flow: blocked`, the reports as comments.
@@ -148,18 +175,22 @@ Free-plan Actions minutes (2,000 a month) are shared by every private repo.
 
 Fastest first. Pete saying "gated" in the session switches to Gated at once
 (`--override gated`; for an open session PR, ship-it adds `flow: hold`). Pete adding the
-`flow: hold` label on GitHub (phone) leaves that PR for him, even mid-run. A project removing
-`"sessions": "flow"` on `main` turns session Flow off and leaves programmes alone;
-`.claude/autonomy.json` saying `"gated"` is the standing kill switch for everything; no
-`"merge": "github"` turns only the GitHub-side merge off. Nothing said in a session switches
-to Flow.
+`flow: hold` label on GitHub (phone) leaves that PR for him, even mid-run. A project
+committing `"sessions": "gated"` to `.claude/autonomy.json` on `main` (or removing the key from
+a file that exists) turns session Flow off and leaves programmes alone; that file saying
+`"mode": "gated"` is the standing kill switch for everything; no `"merge": "github"` turns
+only the GitHub-side merge off. Deleting the file does the opposite: an absent file is Flow.
+Nothing said in a session switches Gated back to Flow.
 
 **The deploy switch.** `"deploys": "flow"` in `.claude/autonomy.json`, read from `main`,
-stops a deploying CI from gating a merge (rule 4, S2). Any other value, or no key, leaves
-that rule on. Every verdict says `"deploys": true|false`.
+stops a deploying CI from gating a merge (rule 4, S2). An absent file reads as `"flow"`; in a
+file that exists, any other value, or no key, leaves that rule on. Every verdict says
+`"deploys": true|false`.
 
-**Before the first real user.** Remove `"deploys": "flow"` in that project. The switch rests
-on a bad merge costing one revert; once users depend on `main`, it does not.
+**Before the first real user.** Commit a `.claude/autonomy.json` to `main` with `"mode":
+"gated"`, or at least `"deploys": "off"` (the file must exist: an absent one is Flow). The
+switch rests on a bad merge costing one revert; once users depend on `main`, it does not.
+Record: `decisions-taken.md`, "Flow is the default".
 
 ## Always Pete
 
