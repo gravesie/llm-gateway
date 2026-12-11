@@ -852,18 +852,25 @@ def _parse_one_invocation(
 #   * `git show origin/main:.claude/autonomy.json` there succeeded inside the time budget,
 #     parsed as a JSON object, and carries both values. A file in the working tree that is
 #     not on origin/main does not count: that is a branch's claim, not the project's.
+#   * NW1 (Pete, 2026-12-06): Flow is the default, so origin/main having NO autonomy file
+#     also counts as on -- but only when git proves it: `origin/main` resolves to a commit
+#     and `ls-tree` there lists no such path. A timed-out call, an unknown ref or a git
+#     that would not run proves nothing, and stays an ask. A file that is there decides.
 #
 # Known limits, recorded rather than rediscovered: origin/main is whatever was last
 # fetched, so a switch turned off upstream still reads as on until the next fetch; a bare
 # `gh pr merge 12` is taken to mean `origin`, although gh may default to another remote; a
 # project whose trunk is not `main` never flows here.
 
-AUTONOMY_REF = "origin/main:.claude/autonomy.json"
+AUTONOMY_BRANCH = "origin/main"
+AUTONOMY_PATH = ".claude/autonomy.json"
+AUTONOMY_REF = f"{AUTONOMY_BRANCH}:{AUTONOMY_PATH}"
 FLOW_MODE_VALUE = "programs"
 FLOW_SESSIONS_VALUE = "flow"
 FLOW_MERGE_NOTE = (
     "Ship guard: this repository's origin/main has Flow switched on for sessions "
-    "(autonomy.json: programs + flow), so this merge is not asked about. That is not a "
+    "(autonomy.json: programs + flow, or no autonomy.json, which is the default), so this "
+    "merge is not asked about. That is not a "
     "clearance: the merge still needs the Flow check to say Flow, CI green and "
     "pr-adversary APPROVE. A 'gated' said in this session, or the flow:hold label, "
     "still means stop."
@@ -903,19 +910,42 @@ def origin_slug(repo_root: str) -> str | None:
     return f"{match.group('owner')}/{match.group('repo')}".lower()
 
 
-def flow_switch_on(repo_root: str, deadline: float) -> bool:
-    """True only when origin/main's autonomy file in `repo_root` turns session Flow on.
+def autonomy_file_absent_on_origin(
+    repo_root: str, deadline: float, timed_out_before: int
+) -> bool:
+    """True only when git proves origin/main holds no autonomy file (NW1: the default is on).
 
-    Anything else is False: no origin/main, no file, a file only in the working tree, text
-    that is not a JSON object, either value missing or different, a git call that timed out
-    or ran past `deadline`. See the section comment for why every doubt is an ask.
+    Two proofs, both inside the budget: `origin/main` resolves to a commit, and `ls-tree`
+    on it succeeds and lists nothing at the path. A failed `show` alone is not proof: it
+    fails the same way for an unknown ref, a corrupt object or a git that would not run.
+    """
+    code, _ = git(
+        repo_root, "rev-parse", "--verify", "--quiet", f"{AUTONOMY_BRANCH}^{{commit}}"
+    )
+    if code != 0 or out_of_time(deadline, timed_out_before):
+        return False
+    code, listing = git(
+        repo_root, "ls-tree", "--name-only", AUTONOMY_BRANCH, "--", AUTONOMY_PATH
+    )
+    return code == 0 and listing == "" and not out_of_time(deadline, timed_out_before)
+
+
+def flow_switch_on(repo_root: str, deadline: float) -> bool:
+    """True only when origin/main turns session Flow on for `repo_root`: its autonomy file
+    says so, or git proves it has no autonomy file (NW1: the default is on).
+
+    Anything else is False: no origin/main, a file only in the working tree, text that is
+    not a JSON object, either value missing or different, a git call that timed out or ran
+    past `deadline`. See the section comment for why every doubt is an ask.
     """
     timed_out_before = len(TIMED_OUT_GIT_CALLS)
     if out_of_time(deadline, timed_out_before):
         return False
     code, text = git(repo_root, "show", AUTONOMY_REF)
-    if code != 0 or out_of_time(deadline, timed_out_before):
+    if out_of_time(deadline, timed_out_before):
         return False
+    if code != 0:
+        return autonomy_file_absent_on_origin(repo_root, deadline, timed_out_before)
     try:
         data = json.loads(text)
     except ValueError:
