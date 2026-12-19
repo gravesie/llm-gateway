@@ -1,0 +1,4 @@
+
+[notice] A new release of pip is available: 26.3 -> 26.3.1
+[notice] To update, run: C:\Users\pete\Projects\llm-gateway\.claude\worktrees\what-do-i-owe-56535f\.venv\Scripts\python.exe -m pip install --upgrade pip
+done
