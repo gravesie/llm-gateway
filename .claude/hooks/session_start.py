@@ -72,6 +72,17 @@ SF1: SIDEBAR FILING. The fourth opening check tells the session which desktop-ap
 section to file itself under, named after the project's primary checkout folder
 (`project_name`). The hook names the section and the session does the filing, because a
 hook cannot call an MCP tool. Plan: docs/sf1-sidebar-filing-plan-V0-1.md.
+
+HK4: THE SIZE BUDGET. The harness keeps at most 10,000 characters of a hook's output; past
+that it writes the whole thing to a file and shows the session a 2 KB preview, so the queue
+and the work rules never arrive (measured 2026-12-14: 30.3 KB). This file is the one hook
+every adopter carries verbatim and `settings.json` is `seed_only`, so the output is bounded
+here, in this file, rather than split across registrations that would never reach an adopter.
+`OUTPUT_LIMIT` is the whole budget. The opening checks, the work rules and the cloud stamp are
+never cut; the distribution section gets at most `DISTRIBUTION_LIMIT`; the queue gets what is
+left. Whatever is cut is cut as whole lines and says so ("... and N more"). If the fixed part
+alone outgrows the budget, `evaluate` says so in a `systemMessage` instead of cutting it.
+Record: docs/doctrine/harness-limits.md, section "HK4".
 """
 
 from __future__ import annotations
@@ -95,6 +106,32 @@ DISTRIBUTION_CHECKER_RELATIVE_PATH = os.path.join("scripts", "check_distribution
 # Generous: the checker makes one GitHub API call per adopter. Measured at 2.9s for six
 # adopters on 2026-09-13, and a slow answer is better than a false "not re-verified".
 DISTRIBUTION_TIMEOUT_SECONDS = 45
+
+# HK4: the output budget. The harness cap is 10,000 characters (docs/doctrine/cloud-sessions.md);
+# 9,500 leaves the same margin as the plugin's own SessionStart hook (`PART_LIMIT`), and the
+# self-test also holds the UTF-8 byte count under 10,000 because the dashes are three bytes each.
+OUTPUT_LIMIT = 9_500
+# The most the distribution section may take, so a red register cannot starve the queue.
+DISTRIBUTION_LIMIT = 1_200
+# One queue title, and one gate, as shown. The file holds the full text.
+TITLE_LIMIT = 100
+GATE_LIMIT = 100
+# One line of blocked unit ids that share a gate.
+GROUP_LINE_LIMIT = 320
+# Merged-but-listed units are shown in full up to this many, then counted.
+CORRECTIONS_SHOWN = 3
+CORRECTION_LIMIT = 240
+# Distribution: failure lines shown, how long each may be, and one adopter row.
+FAILURES_SHOWN = 2
+FAILURE_LINE_LIMIT = 170
+ADOPTER_LINE_LIMIT = 150
+# A checker error or a queue read error is quoted, but not without a bound.
+WARNING_DETAIL_LIMIT = 300
+
+NO_ROOM_NOTICE = (
+    "\n\nThe session-start size budget is spent, so this section is not shown. Read it from "
+    "the file or run the checker by hand."
+)
 
 
 def _model_check(number: int) -> str:
@@ -139,8 +176,8 @@ fresh Sonnet session to build it (or print its opening message), unless Pete dec
 - The escalation list (`.claude/rules/dev-process.md`, or CLAUDE.md where a project has not \
 taken that file) governs what you do unattended and what stops and asks. Follow it \
 literally rather than judging importance case by case.
-- Merging to main is the deploy. Never SSH to production to deploy. Merging requires an \
-explicit go from Pete in this session, unless the Flow check says Flow.
+- Merging to main is the deploy. Never SSH to production to deploy. Merging needs no go \
+from Pete where the Flow check says Flow, which is the default; a Gated PR waits for his go.
 """
 
 
@@ -353,6 +390,43 @@ def _sidebar_line(repo_root: str | None) -> str:
     )
 
 
+# ------------------------------------------------------------------------ budget
+
+
+def clip(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` characters, ending in an ellipsis when it was cut."""
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:max(limit, 0)]
+    return text[: limit - 1].rstrip() + "…"
+
+
+def fit_lines(lines: list[str], limit: int, notice: str) -> str:
+    """The lines joined by newlines, at most `limit` characters, cut only between lines.
+
+    Lines are kept in order while they fit. When some do not, the text ends with `notice`,
+    which must hold `{n}` (the number of lines left out). The notice is reserved room before
+    each line is accepted, so the result never exceeds `limit` -- unless the notice alone does,
+    in which case it is clipped and no line is shown. No line is ever cut part way.
+    """
+    joined_length = sum(len(line) for line in lines) + max(len(lines) - 1, 0)
+    if joined_length <= limit:
+        return "\n".join(lines)
+
+    kept: list[str] = []
+    used = 0
+    for index, line in enumerate(lines):
+        left_out = len(lines) - index - 1
+        added = used + len(line) + (1 if kept else 0)
+        if added + 1 + len(notice.format(n=left_out)) > limit:
+            break
+        kept.append(line)
+        used = added
+    left_out = len(lines) - len(kept)
+    return clip("\n".join([*kept, notice.format(n=left_out)]), max(limit, 0))
+
+
 # ---------------------------------------------------------------------- staleness
 
 
@@ -487,59 +561,119 @@ def verify_unit(unit: dict) -> dict:
     return {"applicable": True, "checked": True, "merged": bool(merged_at), "merged_at": merged_at}
 
 
-def render_queue_section(repo_root: str) -> str:
-    """The 'Queue' block appended to `additionalContext`, or '' when there is nothing
-    to show. Never raises -- a read failure becomes a visible warning line instead."""
+def _gates_of(unit: dict) -> list[str]:
+    """The unit's `gated_on` as a list of strings, whatever shape the file gave it."""
+    gated_on = unit.get("gated_on")
+    if isinstance(gated_on, str):
+        return [gated_on]
+    if not isinstance(gated_on, list):
+        return []
+    return [str(gate) for gate in gated_on]
+
+
+def _blocked_group_line(gate: str, ids: list[str]) -> str:
+    """One line for every blocked unit held by the same gate: the ids, no titles. The ids are
+    cut with a count rather than letting one very common gate run the line on."""
+    prefix = f"- blocked [{gate}]: "
+    shown: list[str] = []
+    length = len(prefix)
+    for index, uid in enumerate(ids):
+        cost = len(uid) + (2 if shown else 0)
+        if shown and length + cost > GROUP_LINE_LIMIT:
+            return prefix + ", ".join(shown) + f", … and {len(ids) - index} more"
+        shown.append(uid)
+        length += cost
+    return prefix + ", ".join(shown)
+
+
+def _corrections_block(corrections: list[tuple[str, str]]) -> str:
+    """The 'queue.json disagrees with GitHub' lines, capped. A wrong queue is worse than a
+    short one, so these are budgeted before the unit lines are."""
+    if not corrections:
+        return ""
+    lines = [
+        "",
+        "STALE — verified against GitHub just now, queue.json disagrees. Fix "
+        "before treating this list as current:",
+    ]
+    lines.extend(f"- {clip(text, CORRECTION_LIMIT)}" for _, text in corrections[:CORRECTIONS_SHOWN])
+    rest = corrections[CORRECTIONS_SHOWN:]
+    if rest:
+        ids = ", ".join(uid for uid, _ in rest)
+        more = f"- … and {len(rest)} more merged but still listed: {ids}"
+        lines.append(clip(more, CORRECTION_LIMIT))
+    return "\n" + "\n".join(lines)
+
+
+def render_queue_section(repo_root: str, limit: int) -> str:
+    """The 'Queue' block appended to `additionalContext`, at most `limit` characters, or ''
+    when there is nothing to show. Never raises -- a read failure becomes a visible warning
+    line instead.
+
+    HK4: open units keep one line each, title clipped. Blocked units -- most of them held by
+    the same gate -- are grouped by gate, ids only; the file has every title. Every unit with
+    a PR is still checked against GitHub, blocked or not. Lines are cut from the end, so the
+    blocked groups go first, and the cut says how many lines it left out."""
     try:
         queue = load_queue(repo_root)
     except GateError as exc:
         return (
-            f"\n\nQUEUE WARNING: {exc}. Session starting anyway; the queue is not "
-            "available this turn -- fix .claude/queue.json before trusting it."
+            f"\n\nQUEUE WARNING: {clip(str(exc), WARNING_DETAIL_LIMIT)}. Session starting "
+            "anyway; the queue is not available this turn -- fix .claude/queue.json before "
+            "trusting it."
         )
 
     units = queue.get("units")
     if not isinstance(units, list) or not units:
         return ""
+    if limit < len(NO_ROOM_NOTICE):
+        return NO_ROOM_NOTICE
 
-    lines = [
-        "",
-        "",
-        f"Queue ({CONFIG_RELATIVE_PATH} — open/blocked units only, not the full plan):",
-    ]
-    corrections: list[str] = []
+    open_lines: list[str] = []
+    blocked: dict[str, list[str]] = {}
+    corrections: list[tuple[str, str]] = []
     for unit in units:
         if not isinstance(unit, dict):
             continue
-        uid = unit.get("id", "?")
+        uid = str(unit.get("id", "?"))
         status = unit.get("status", "?")
-        title = unit.get("title", "")
-        gated_on = unit.get("gated_on") or []
-        gated_str = f" [gated on {', '.join(gated_on)}]" if gated_on else ""
+        gates = _gates_of(unit)
 
         result = verify_unit(unit)
-        suffix = ""
+        note = ""
         if result["applicable"] and not result["checked"]:
-            suffix = " (not re-verified this session — gh unavailable)"
+            note = " (not re-verified this session — gh unavailable)"
 
-        lines.append(f"- {uid} ({status}){gated_str}: {title}{suffix}")
+        if status == "blocked":
+            gate = "gated on " + clip(", ".join(gates), GATE_LIMIT) if gates else "no gate recorded"
+            blocked.setdefault(gate, []).append(uid + note)
+        else:
+            gate = f" [gated on {clip(', '.join(gates), GATE_LIMIT)}]" if gates else ""
+            title = clip(str(unit.get("title", "")), TITLE_LIMIT)
+            open_lines.append(f"- {uid} ({status}){gate}: {title}{note}")
 
         if result["checked"] and result["merged"]:
-            corrections.append(
+            corrections.append((uid, (
                 f"{uid} (PR #{unit.get('pr')}, {unit.get('repo')}) shows "
                 f"mergedAt={result['merged_at']} on GitHub but {CONFIG_RELATIVE_PATH} "
                 f"still lists it as {status}. Remove it before relying on this list."
-            )
+            )))
 
-    if corrections:
-        lines.append("")
-        lines.append(
-            "STALE — verified against GitHub just now, queue.json disagrees. Fix "
-            "before treating this list as current:"
+    unit_lines = open_lines + [_blocked_group_line(gate, ids) for gate, ids in blocked.items()]
+    head = (
+        f"\n\nQueue ({CONFIG_RELATIVE_PATH} — open units one line each, blocked units "
+        "grouped by gate with titles left out; the file has every title):"
+    )
+    tail = _corrections_block(corrections)
+    body = ""
+    if unit_lines:
+        body = "\n" + fit_lines(
+            unit_lines,
+            limit - len(head) - 1 - len(tail),
+            "- … and {n} more lines left out to fit the session-start size limit: "
+            "read .claude/queue.json",
         )
-        lines.extend(f"- {line}" for line in corrections)
-
-    return "\n".join(lines)
+    return head + body + tail
 
 
 # ------------------------------------------------------------------ distribution
@@ -566,12 +700,15 @@ def run_distribution_check(repo_root: str) -> subprocess.CompletedProcess | None
         return None
 
 
-def render_distribution_section(repo_root: str) -> str:
-    """The 'Distribution' block, or '' when this repo does not carry the checker.
+def render_distribution_section(repo_root: str, limit: int) -> str:
+    """The 'Distribution' block, at most `limit` characters, or '' when this repo does not
+    carry the checker.
 
     Never raises. One line when every adopter is current, because this runs at the start
     of every session in this repo and the opening context cost is the thing Track A exists
-    to hold down.
+    to hold down. HK4: when the register is red it is a summary -- the adopters that fit, and
+    the first few failures with a count -- because a stale checkout once produced 111 failure
+    lines (19 KB) and pushed the whole output past the harness cap. `--verify` has them all.
     """
     if not os.path.isfile(os.path.join(repo_root, DISTRIBUTION_CHECKER_RELATIVE_PATH)):
         return ""
@@ -594,8 +731,8 @@ def render_distribution_section(repo_root: str) -> str:
         return "\n\nDISTRIBUTION WARNING: the distribution report was not a JSON object."
     if report.get("error"):
         return (
-            f"\n\nDISTRIBUTION WARNING: {report['error']} -- .claude/distribution.json is "
-            "not usable this session."
+            f"\n\nDISTRIBUTION WARNING: {clip(str(report['error']), WARNING_DETAIL_LIMIT)} "
+            "-- .claude/distribution.json is not usable this session."
         )
 
     adopters = report.get("adopters") or []
@@ -616,38 +753,65 @@ def render_distribution_section(repo_root: str) -> str:
             f"\n\nDistribution: all {len(adopters)} adopting repos carry canonical "
             f"({verified})."
         )
+    if limit < len(NO_ROOM_NOTICE):
+        return NO_ROOM_NOTICE
 
-    lines = [
-        "",
-        "",
-        f"Distribution ({len(drifting)} of {len(adopters)} adopting repos behind "
-        f"canonical — {verified}):",
-    ]
+    head = (
+        f"\n\nDistribution ({len(drifting)} of {len(adopters)} adopting repos behind "
+        f"canonical — {verified}):"
+    )
+
+    adopter_lines = []
     for adopter in drifting:
         parts = []
         for label in ("behind", "forked", "unrecorded"):
             if adopter.get(label):
                 parts.append(f"{len(adopter[label])} {label}")
         units = ", ".join(adopter.get("outstanding") or []) or "nothing queued"
-        lines.append(f"- {adopter.get('repo', '?')}: {', '.join(parts)} [{units}]")
+        adopter_lines.append(clip(
+            f"- {adopter.get('repo', '?')}: {', '.join(parts)} [{units}]", ADOPTER_LINE_LIMIT
+        ))
 
+    tail = ""
     if failures:
-        lines.append("")
         # A36: these failures come from --verify, which CI does not run (it runs the plain,
         # offline check), so CI can be green while this is red. Saying "CI is red too"
         # misled a planning brief on 2026-10-10.
-        lines.append(
+        lines = [
+            "",
             "REGISTER INCONSISTENT — scripts/check_distribution.py --verify is red. CI runs "
             "it without --verify, so CI here may still be green; do not read one as the "
-            "other. Fix it before re-seeding anything:"
+            "other. Fix it before re-seeding anything:",
+        ]
+        lines.extend(
+            f"- {clip(str(failure).strip(), FAILURE_LINE_LIMIT)}"
+            for failure in failures[:FAILURES_SHOWN]
         )
-        lines.extend(f"- {failure.strip()}" for failure in failures)
+        if len(failures) > FAILURES_SHOWN:
+            lines.append(
+                f"- … and {len(failures) - FAILURES_SHOWN} more: run `python "
+                "scripts/check_distribution.py --verify` for all of them"
+            )
+        tail = "\n" + "\n".join(lines)
 
-    return "\n".join(lines)
+    body = ""
+    if adopter_lines:
+        body = "\n" + fit_lines(
+            adopter_lines,
+            limit - len(head) - 1 - len(tail),
+            "- … and {n} more adopting repos: run `python scripts/check_distribution.py "
+            "--verify`",
+        )
+    return head + body + tail
 
 
 def evaluate() -> dict:
-    """Build the SessionStart output. Always returns a document -- never fails closed."""
+    """Build the SessionStart output. Always returns a document -- never fails closed.
+
+    HK4: the opening checks (and the cloud stamp) are laid down first and never cut. The
+    distribution section is then bounded by `DISTRIBUTION_LIMIT`, and the queue gets whatever
+    is left of `OUTPUT_LIMIT`. They are shown queue first, distribution second.
+    """
     repo_root = repo_root_of(hook_directory())
     cloud = running_in_cloud()
     context = _opening_checks(repo_root, cloud=cloud)
@@ -657,15 +821,26 @@ def evaluate() -> dict:
 
     if repo_root:
         context += render_staleness_section(repo_root)
-        context += render_queue_section(repo_root)
-        context += render_distribution_section(repo_root)
+        distribution = render_distribution_section(
+            repo_root, min(DISTRIBUTION_LIMIT, OUTPUT_LIMIT - len(context))
+        )
+        queue = render_queue_section(repo_root, OUTPUT_LIMIT - len(context) - len(distribution))
+        context += queue + distribution
 
-    return {
+    document = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": context,
         }
     }
+    if len(context) > OUTPUT_LIMIT:
+        # Only the fixed part can do this. Say so rather than let the harness cut the tail unseen.
+        document["systemMessage"] = (
+            f"Session-start context is {len(context)} characters, over its {OUTPUT_LIMIT} "
+            "budget: the harness keeps only a 2 KB preview of anything past 10,000. The opening "
+            "checks have grown too long; shorten them in hooks/session_start.py."
+        )
+    return document
 
 
 def main() -> None:

@@ -119,6 +119,20 @@ the branch, and the plan path gets PG1's checks (inside the repository, matching
 present on the default branch). See `branch_unit_in_programme`. Residual, recorded, not solved: a
 commit subject that starts with a listed id passes whatever the code does, as `Plan:` does in PG1.
 
+PG4: A BRANCH OF RECORDS ONLY NEEDS NO PLAN. A state branch that changes `.claude/queue.json`
+and `PETE-TODO.md` is two files, so it was blocked at every stop (social-engine, 2026-12-06)
+although no code is at risk, and the pre-push hook already treats the same push as bookkeeping.
+plan_first now asks `scripts/check_push_scope.py --answer` (the one reader of the project's
+declared list, `.claude/test-scope.json` `records` or `.claude/bookkeeping.json`) whether every
+path the branch changed is a record, and passes it on `none`. See `branch_changes_only_records`.
+Fails to the ordinary rule: no script (an adopter not yet synced), no or invalid list, a timeout
+or any other answer means the branch is judged as before. Residual, recorded, not solved: the
+list and the script itself are the branch's own copies (the working tree, as the pre-push hook
+reads them), so a branch can widen the list or rewrite the script, as it can write a
+`Plan-exempt:` trailer; a project whose list covers docs (`docs/*.md`) also passes a docs-only
+branch; and the shipped test (A38) still fails for a CODE branch once main edits its files
+again (queue row PG4b).
+
 Calibrated by hooks/stop_gate_selftest.py -- a known-positive and a known-negative for
 each check, plus a control proving the harness can report red. Run from CI.
 """
@@ -705,6 +719,36 @@ def work_has_shipped(repo_root: str, base_ref: str, changed: list[str]) -> bool:
     return code == 0
 
 
+def branch_changes_only_records(repo_root: str, base: str) -> bool:
+    """True when every path the branch changed is a record its project declares (PG4).
+
+    The declared list has one reader, `scripts/check_push_scope.py`, which the pre-push hook,
+    CI and the session guard already ask; this asks it the same question about `base..HEAD`
+    rather than carry a second copy of its grammar. It prints `none` when every changed path
+    is a record, and `full` or `targeted ...` otherwise, always with exit 0. Only an exact
+    `none` counts: a missing script, a timeout, a crash, a usage error (an older copy that
+    has no `--answer`) or any other output is False, and the branch is judged by the ordinary
+    rule. Stdin is closed so an older copy that reads git's pre-push feed cannot hang the hook.
+    """
+    script = os.path.join(repo_root, "scripts", "check_push_scope.py")
+    if not os.path.isfile(script):
+        return False
+    try:
+        proc = subprocess.run(
+            [sys.executable, script, "--answer", "--base", base, "--head", "HEAD"],
+            cwd=repo_root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=git_timeout(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "none"
+
+
 def has_plan_exempt_trailer(repo_root: str, commit: str) -> bool:
     code, message = git(repo_root, "log", "-1", "--format=%B", commit)
     return code == 0 and PLAN_EXEMPT_TRAILER.search(message) is not None
@@ -993,8 +1037,9 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
     Exempt by the rule's own terms: single-file branches (PROCESS.md requires plan mode
     for *multi-file* work), branches with nothing committed yet, and a first commit
     carrying a `Plan-exempt: <reason>` trailer. Also exempt: a branch whose work has
-    already shipped (A38, see `work_has_shipped`). A branch an earlier session started is
-    judged on this session's commits only (A37, see `continued_branch_verdict`). A plan
+    already shipped (A38, see `work_has_shipped`), and a branch that changes only the records
+    its project declares (PG4, see `branch_changes_only_records`). A branch an earlier session
+    started is judged on this session's commits only (A37, see `continued_branch_verdict`). A plan
     commit may also carry the one queue entry that queues its own unit (SG1, see
     `is_plan_commit`). A `Plan: <path>` line in any commit message, naming a plan file that
     is already on the default branch, also satisfies it (PG1, see `branch_names_plan_on_main`),
@@ -1026,6 +1071,10 @@ def check_plan_first(repo_root: str, config: dict, default_branch: str,
         return None
 
     if work_has_shipped(repo_root, base_ref, changed):
+        return None
+
+    # PG4: nothing but the project's declared records changed, so there is no code to plan.
+    if branch_changes_only_records(repo_root, base):
         return None
 
     globs = plan_globs(config)
