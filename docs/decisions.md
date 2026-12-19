@@ -940,3 +940,94 @@ needs the page read per row; do it when a consumer uses one.
 **Version:** this changes observable output (new models priced from the table, and GBP
 figures from the new FX default), so it merits a patch or minor release. Not tagged here.
 
+
+---
+
+## 2026-12-19 — The December price sweep: Argon was understated by half
+
+`_CHECKED` and `_RELAX_CHECKED` move to `2026-12-19`. Method as before: raw vendor text
+(`pricing.md.txt`, `pricing.md`, `pricing.md`, the relax.ai HTML with U+00A3 confirmed), then
+`litellm.model_cost` (installed, `gemini/<id>` keys for Gemini) as the independent cross-check.
+Plan: `docs/price-sweep-2026-12-plan-V0-1.md`.
+
+**Gemini 4 Argon was understating spend by half from 2026-12-01.** Google's changelog says the
+introductory period ended 2026-11-30; standard rates are $4 / $20 / $0.20, double the
+$2 / $10 / $0.10 the table held. The row is now $4 / $20 / $0.20. **Exposure window: 2026-12-01
+to the merge of this change, about three weeks of Argon spend priced at half.** Argon is also
+deprecated: from 2026-12-15 requests from existing projects are routed to `gemini-4-carbon` "at
+Gemini Carbon rates", and Argon is off the pricing page, so its rate is read from the changelog
+and deprecations page (agreeing with the Carbon section and litellm). **Unverified: whether the
+response `model` field says Argon or Carbon after the reroute.** A record that says Carbon is
+priced from the Carbon row, so either way the rate is the same.
+
+**Added (page and litellm agree unless noted):** `gemini-4-carbon` ($4 / $20 / $0.20),
+`gemini-4-neon` ($3 / $15 / $0.15), `gemini-4-hydrogen` ($1.50 / $7.50 / $0.075),
+`claude-fable-5-2` and `claude-mythos-5-2` ($8 / $40, 5m write $10, read $0.20 = 0.025x),
+`gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, each with the 272k tier and 1.25x 30-minute
+cache write. Mythos 5.2 is limited-availability; carried because the table already carries
+Mythos 5.1 and 5. No Gemini 4 model has a prompt-length tier (one rate set, 1M-token context).
+
+**Two rows rest on one source.** litellm has no entry for **`gemini-helium`** ($1.50 / $7.50 /
+$0.075) or **`gpt-6.3-astra`** ($8 / $40, read $0.40). Both are from the vendor page alone and
+say so in their row notes. Helium's id has no "4": it is `gemini-helium`, as the page, changelog
+and API name it. Helium went GA 2026-12-18, the day before the sweep.
+
+**Also added, from the older OpenAI models litellm's fallback was pricing:** `gpt-5.5-pro` and
+`gpt-5.4-pro` ($30 / $180, 272k tier, no cached-input rate listed so cache reads stay unpriced),
+`gpt-5.4-mini` ($0.75 / $4.50, read $0.075) and `gpt-5.4-nano` ($0.20 / $1.25, read $0.02), the
+last two with no long-context columns on the page and so no tier. Cache write on these four is the
+input rate ("no additional charge"). **Deliberately skipped:** `gpt-5.2`, `gpt-5.2-pro`,
+`gpt-5.1`, `gpt-4.1`, `gpt-4.1-mini`. Older generations, no consumer uses them, and litellm's
+fallback still prices them; add one when something calls it.
+
+**relax.ai: DeepSeek-V4-Pro moved from £1.17 / £2.33 to £1.25 / £2.60** (page says published
+2026-12-17). The other three chat rows are unchanged. The page now states prices are **before
+VAT**, which it did not before; the note says so. It also now publishes a cached-input rate (10%
+of input) that is **not priced here**: left out because pricing it changes behaviour (a cached
+count now refuses, and would price), and no consumer has asked.
+
+**Existing rates re-read and unchanged:** all 19 Anthropic rows the page carries; every OpenAI
+Standard row the table held, including the 272k tier on each; Gemini 3.8 / 3.6 Flash (promo
+confirmed, doubling 2027-01-01), 3.5 Flash-Lite, 2.5 Flash-Lite.
+
+**Rows the vendor pages no longer carry, left alone at their old date (unverified):**
+`gemini-2.5-pro`, `gemini-2.5-flash`, `claude-haiku-3-5`, `o1`, `gpt-3.5-turbo`
+(2026-10-19), and `gemini-3.7-flash`, `gemini-3.5-flash` (2026-09-07). `_PREVIOUS_SWEEP_CHECKED`
+is the new constant for the first five. Google's changelog explains most of them, and two of
+those explanations matter for spend:
+
+- **`gemini-2.5-pro` is deprecated (2026-12-01) and Google routes it to `gemini-3.8-flash` "at
+  Gemini 3.8 Flash rates"** ($0.75 / $3.75 / $0.075 through 2026-12-31, doubling after). The
+  row still says $1.25 / $10, so it likely **overstates** by roughly 40-60% until the end of the
+  month. Not changed in this sweep: the plan said to leave unlisted rows alone, and repricing a
+  row from a routing statement is a call for Pete. Recommendation: reprice it to the routed
+  model's rates, as Argon was.
+- `gemini-3.5-flash` is routed to `gemini-3.6-flash`, whose rate is lower, but Google's text
+  does not say which rate a routed request bills at. Same recommendation, weaker evidence.
+- `gemini-2.5-flash` is routed to `gemini-3.5-flash-lite` "at its rates": $0.30 / $2.50 / $0.03,
+  identical to the row. No spend effect.
+
+**Dates that are coming:** Gemini 3.8 / 3.6 Flash rates double 2027-01-01. **All Gemini 4 cache
+writes become 1.25x input on 2027-01-12.** The table holds `None` for a Gemini cache write, so a
+call that reports cache-creation tokens already refuses to price; each Gemini 4 note says so.
+Deciding what to do after the date is a follow-up.
+
+**OpenAI service tiers and cache lifetimes.** The Fast, Ultrafast, Batch and Flex tables are not
+priced and need no new modifier: `complete()` already nulls the cost for any `service_tier` that is
+not standard, and Batch goes through another entry point. **Possible gap, not verified and not
+fixed here:** a 12-hour OpenAI cache write costs 2.5x input; `complete()` reads one
+cache-write token count, so a call that chose a 12-hour lifetime may be priced at 1.25x with no
+caveat. Whether litellm's usage object distinguishes the two lifetimes was not established.
+Follow-up: a test against a stubbed 12h response and, if needed, a caveat.
+
+**Not re-verified: the FX default** (`1.3330`, Fed H.10 for 2026-10-16). Out of scope by the plan
+and not re-read.
+
+**Existing tests edited, with Pete's approval in the build session (2026-12-19):** six relax tests
+(DeepSeek-V4-Pro figures and `checked` date), the Argon rate pin, and the provenance test (now
+knows `UNLISTED_SINCE_LAST_SWEEP`). None deleted or weakened. Left as it was:
+`RECHECKED_ON_OWN_DATE` for `gpt-5.6-sol`, now redundant because its date equals `_CHECKED`;
+removing it is optional tidying that needs the same approval.
+
+**Version:** a rate correction this size (Argon doubled) justifies a patch release, 0.6.2. Not
+tagged here.

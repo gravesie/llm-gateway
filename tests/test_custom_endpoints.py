@@ -155,8 +155,8 @@ class TestCurrency:
         price = pricing.RELAX_PRICES["deepseek-v4-pro"]
         usd, gbp = pricing.costs_usd_and_gbp(price, usd_per_gbp=1.25, **TOKENS)
 
-        assert gbp == pytest.approx(1.17 + 2.33)
-        assert usd == pytest.approx((1.17 + 2.33) * 1.25)
+        assert gbp == pytest.approx(1.25 + 2.60)
+        assert usd == pytest.approx((1.25 + 2.60) * 1.25)
 
     def test_a_usd_price_is_exact_in_dollars_and_converted_once_to_pounds(self):
         price = pricing.PRICES["claude-haiku-4-5"]
@@ -186,7 +186,7 @@ class TestCurrency:
         price = pricing.RELAX_PRICES["deepseek-v4-pro"]
         usd, gbp = pricing.costs_usd_and_gbp(price, usd_per_gbp=0.0, **TOKENS)
         assert usd is None
-        assert gbp == pytest.approx(1.17 + 2.33)
+        assert gbp == pytest.approx(1.25 + 2.60)
 
     def test_cached_tokens_on_relax_refuse_to_price_rather_than_price_as_free(self):
         price = pricing.RELAX_PRICES["deepseek-v4-pro"]
@@ -205,7 +205,7 @@ class TestRelaxProvenance:
     def test_every_relax_rate_carries_a_source_a_date_and_its_currency(self):
         for name, price in pricing.RELAX_PRICES.items():
             assert price.source_url.startswith("https://relax.ai/"), name
-            assert price.checked == "2026-10-19", name
+            assert price.checked == "2026-12-19", name
             assert price.currency == "GBP", name
 
     def test_every_rate_in_the_ordinary_table_is_in_dollars(self):
@@ -226,11 +226,11 @@ class TestRecord:
         complete(model="openai/DeepSeek-V4-Pro", api_base=RELAX, messages=[], workload="w")
         row = read_rows(cost_log_file)[0]
 
-        expected_gbp = (145 * 1.17 + 21 * 2.33) / 1_000_000
+        expected_gbp = (145 * 1.25 + 21 * 2.60) / 1_000_000
         assert row["provider"] == "relax"
         assert row["model_priced_as"] == "deepseek-v4-pro"
         assert row["pricing_source"] == "gateway_table"
-        assert row["pricing_checked"] == "2026-10-19"
+        assert row["pricing_checked"] == "2026-12-19"
         assert row["pricing_caveat"] is None
         assert row["cost_gbp"] == pytest.approx(expected_gbp)
         assert row["cost_usd"] == pytest.approx(expected_gbp * row["fx_rate_usd_per_gbp"])
@@ -306,7 +306,7 @@ class TestRecord:
 
         assert row["provider"] == "relax"
         assert row["model_priced_as"] == "deepseek-v4-pro"
-        assert row["cost_gbp"] == pytest.approx((145 * 1.17 + 21 * 2.33) / 1_000_000)
+        assert row["cost_gbp"] == pytest.approx((145 * 1.25 + 21 * 2.60) / 1_000_000)
 
     def test_a_failed_relax_call_is_still_attributed_to_relax(self, cost_log_file, stub_completion):
         stub_completion(raises=RuntimeError("provider down"))
@@ -335,9 +335,9 @@ class TestCeilingsAndLadders:
     ):
         stub_completion(relax_response(response_factory, prompt=1_000_000, completion=0))
         complete(model="openai/DeepSeek-V4-Pro", api_base=RELAX, messages=[], workload="w")
-        assert read_rows(cost_log_file)[0]["cost_gbp"] == pytest.approx(1.17)
+        assert read_rows(cost_log_file)[0]["cost_gbp"] == pytest.approx(1.25)
 
-        # £1.17 already spent; a £1 ceiling must now refuse.
+        # £1.25 already spent; a £1 ceiling must now refuse.
         monkeypatch.setenv(BUDGET_VAR, "1")
         with pytest.raises(BudgetExceeded):
             complete(model="openai/DeepSeek-V4-Pro", api_base=RELAX, messages=[], workload="w")

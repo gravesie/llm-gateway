@@ -70,19 +70,24 @@ _LITELLM_SOURCE = (
     "https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json"
 )
 
-_CHECKED = "2026-10-19"
+_CHECKED = "2026-12-19"
 
-# Rows the 2026-10-19 sweep could NOT re-audit, because the vendor page no longer carries
-# them: Gemini's pricing page has no section for gemini-3.7-flash or gemini-3.5-flash. The
-# rates stay (litellm's catalogue still agrees, which is a cross-check, not a source) and
-# the date stays at the last time the page did carry them. Moving it would claim an audit
-# that did not happen.
+# Rows a sweep could NOT re-audit, because the vendor page no longer carries them. The
+# rate stays (litellm's catalogue may still agree, which is a cross-check, not a source) and
+# the date stays at the last time the page did carry the row. Moving it would claim an audit
+# that did not happen. Two dates, because the rows dropped at different times:
+#
+# - gemini-3.7-flash and gemini-3.5-flash were already gone from Gemini's pricing page at the
+#   2026-10-19 sweep, so they keep the 2026-09-07 date.
 _GEMINI_UNLISTED_CHECKED = "2026-09-07"
+# - gemini-2.5-pro, gemini-2.5-flash, claude-haiku-3-5, o1 and gpt-3.5-turbo were last
+#   audited at the 2026-10-19 sweep and are absent from the vendor pages read on 2026-12-19.
+_PREVIOUS_SWEEP_CHECKED = "2026-10-19"
 
-# gpt-5.6-sol was corrected on its own, outside a sweep: OpenAI's page read $5 / $0.50 /
-# $30 on this date where the table (last checked 2026-10-19) had $4 / $0.40 / $20, and
-# litellm's catalogue agreed with the page. Only the OpenAI standard-tier rows were
-# re-read, and only this row differed; the rest of the table keeps ``_CHECKED``.
+# gpt-5.6-sol was corrected on its own, outside a sweep, on 2026-12-19 (OpenAI's page read
+# $5 / $0.50 / $30 where the table had $4 / $0.40 / $20; litellm agreed with the page). The
+# 2026-12-19 sweep then re-read the whole OpenAI standard table on the same day, so this
+# now equals ``_CHECKED``; the name is kept because tests refer to it.
 _GPT_5_6_SOL_CHECKED = "2026-12-19"
 
 # relax.ai publishes one table, in pounds sterling, with input and output rates only: no
@@ -91,9 +96,10 @@ _GPT_5_6_SOL_CHECKED = "2026-12-19"
 # rendered summary. The page does not say whether VAT is included. litellm has no relax.ai
 # entries, so unlike the table above there is no second catalogue to cross-check against;
 # the model ids were confirmed against a live ``GET /v1/models`` on 2026-09-29. The
-# 2026-10-19 re-read covered the pricing page only: all five rows unchanged, no new model.
+# 2026-12-19 re-read covered the pricing page only (the page says its prices were published
+# on 2026-12-17): DeepSeek-V4-Pro changed, the other three chat rows did not, no new model.
 _RELAX_SOURCE = "https://relax.ai/docs/getting-started/pricing"
-_RELAX_CHECKED = "2026-10-19"
+_RELAX_CHECKED = "2026-12-19"
 
 # Model ids frequently carry a release-date suffix (claude-haiku-4-5-20251001,
 # gpt-4o-2024-08-06). Stripping exactly that suffix is safe; anything looser would let a
@@ -151,6 +157,8 @@ def _anthropic(
     cache_read_rate: float,
     *,
     max_priced_prompt_tokens: int | None = None,
+    checked: str = _CHECKED,
+    note_suffix: str = "",
 ) -> ModelPrice:
     return ModelPrice(
         input_usd_per_mtok=input_rate,
@@ -158,8 +166,8 @@ def _anthropic(
         cache_read_usd_per_mtok=cache_read_rate,
         cache_write_usd_per_mtok=cache_write_rate,
         source_url=_ANTHROPIC_SOURCE,
-        checked=_CHECKED,
-        note="5-minute cache writes; 1-hour writes are 2x and are not priced here",
+        checked=checked,
+        note="5-minute cache writes; 1-hour writes are 2x and are not priced here" + note_suffix,
         max_priced_prompt_tokens=max_priced_prompt_tokens,
     )
 
@@ -172,6 +180,7 @@ def _openai(
     cache_write_multiplier: float,
     max_priced_prompt_tokens: int | None = None,
     checked: str = _CHECKED,
+    note_suffix: str = "",
 ) -> ModelPrice:
     return ModelPrice(
         input_usd_per_mtok=input_rate,
@@ -183,11 +192,13 @@ def _openai(
         note=(
             "cache write = "
             + (
-                "1.25x uncached input (GPT-5.6 and later)"
+                "1.25x uncached input (GPT-5.6 and later; the 30-minute write only, the "
+                "12-hour write at 2.5x is not priced here)"
                 if cache_write_multiplier != 1.0
                 else "standard input rate; no additional charge"
             )
             + f", per {_OPENAI_CACHING_SOURCE}"
+            + note_suffix
         ),
         max_priced_prompt_tokens=max_priced_prompt_tokens,
     )
@@ -226,7 +237,11 @@ def _relax(input_rate: float, output_rate: float) -> ModelPrice:
         cache_write_usd_per_mtok=None,
         source_url=_RELAX_SOURCE,
         checked=_RELAX_CHECKED,
-        note="GBP rates as published; VAT treatment not stated on the page",
+        note=(
+            "GBP list rates as published, before VAT. The page also publishes a cached-input "
+            "rate (10% of input) that is not priced here, so a cached-token count refuses to "
+            "price rather than pricing as free"
+        ),
         currency="GBP",
     )
 
@@ -236,9 +251,24 @@ _PROMO = (
     "2026-12-31; all three double on 2027-01-01"
 )
 
-_ARGON_PROMO = (
-    "the page lists these input, output and cache-read rates as running through "
-    "2026-11-30 and exactly double from 2026-12-01 ($4 / $20 / $0.20); implicit caching only"
+# Argon is no longer on the pricing page. Its rate is read from Google's changelog (the
+# 2026-12-01 entry and the introductory-pricing entry) and deprecations page, and agrees
+# with the Gemini Carbon section and with litellm.
+_ARGON_NOTE = (
+    "deprecated: from 2026-12-15 requests to gemini-4-argon from existing projects are routed "
+    "to gemini-4-carbon at Carbon rates, and the model is gone from the pricing page. "
+    "The introductory $2 / $10 / $0.10 rates ended 2026-11-30; $4 / $20 / $0.20 apply from "
+    "2026-12-01, per the changelog and deprecations page. Whether the response model field "
+    "names Argon or Carbon after the reroute is unverified. From 2027-01-12 cache writes "
+    "cost 1.25x the input rate (not priced here: cache write stays None); implicit caching only"
+)
+
+# Every Gemini 4 model: cache writes become a per-token charge on this date. The table holds
+# None for a Gemini cache write, so a call that reports cache-creation tokens is refused
+# rather than priced; deciding what to do after the date is a follow-up, not a guess now.
+_GEMINI_4_CACHE_WRITE_NOTE = (
+    "from 2027-01-12 cache writes cost 1.25x the input rate (not priced here: cache write "
+    "stays None); implicit caching only"
 )
 
 # Prompt-length thresholds above which the published rates change.
@@ -249,6 +279,10 @@ _GEMINI_PRO_TIER = 200_000
 # Keys are bare model ids, lowercase, with any provider prefix already stripped.
 PRICES: dict[str, ModelPrice] = {
     # --- Anthropic: input, output, 5m cache write, cache read ---
+    # Fable 5.2 and Mythos 5.2 share rates; Mythos is limited-availability, carried because
+    # the table already carries Mythos 5.1 and 5. Cache hits are 0.025x input.
+    "claude-fable-5-2": _anthropic(8.0, 40.0, 10.0, 0.20),
+    "claude-mythos-5-2": _anthropic(8.0, 40.0, 10.0, 0.20),
     "claude-fable-5-1": _anthropic(10.0, 50.0, 12.50, 0.25),
     "claude-mythos-5-1": _anthropic(10.0, 50.0, 12.50, 0.25),
     "claude-fable-5": _anthropic(10.0, 50.0, 12.50, 1.0),
@@ -272,17 +306,51 @@ PRICES: dict[str, ModelPrice] = {
         0.10, 0.50, 0.125, 0.01, max_priced_prompt_tokens=_HAIKU_5_5_TIER
     ),
     "claude-haiku-4-5": _anthropic(1.0, 5.0, 1.25, 0.10),
-    "claude-haiku-3-5": _anthropic(0.80, 4.0, 1.0, 0.08),
+    # Not on Anthropic's pricing page on 2026-12-19; see ``_PREVIOUS_SWEEP_CHECKED``.
+    "claude-haiku-3-5": _anthropic(
+        0.80,
+        4.0,
+        1.0,
+        0.08,
+        checked=_PREVIOUS_SWEEP_CHECKED,
+        note_suffix="; not on the vendor page at the 2026-12-19 sweep, rate unverified",
+    ),
     # --- OpenAI: input, cached input, output ---
     # Two independent things, easy to conflate. Cache writes: GPT-5.6 and later charge
     # 1.25x input, earlier models carry no additional cache-write charge. The 272k
     # long-context tier is separate and applies to every model below, including gpt-5.5
     # and gpt-5.4 — they publish it in the row label rather than as extra columns, which
     # is why it was missed here until the 2026-09-07 sweep.
+    # gpt-6.3-astra has no entry in litellm's catalogue: its rate rests on OpenAI's page alone.
+    "gpt-6.3-astra": _openai(
+        8.0,
+        0.40,
+        40.0,
+        cache_write_multiplier=1.25,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+        note_suffix=(
+            "; single source: litellm has no entry for this model, rate is from the vendor "
+            "page only"
+        ),
+    ),
+    "gpt-6.2-astra": _openai(
+        8.0,
+        0.40,
+        40.0,
+        cache_write_multiplier=1.25,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+    ),
     "gpt-6-astra": _openai(
         10.0,
         1.0,
         50.0,
+        cache_write_multiplier=1.25,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+    ),
+    "gpt-6.2-sol": _openai(
+        2.0,
+        0.10,
+        10.0,
         cache_write_multiplier=1.25,
         max_priced_prompt_tokens=_OPENAI_TIER,
     ),
@@ -297,6 +365,13 @@ PRICES: dict[str, ModelPrice] = {
         2.0,
         0.20,
         10.0,
+        cache_write_multiplier=1.25,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+    ),
+    "gpt-6.1-terra": _openai(
+        1.0,
+        0.05,
+        5.0,
         cache_write_multiplier=1.25,
         max_priced_prompt_tokens=_OPENAI_TIER,
     ),
@@ -343,27 +418,108 @@ PRICES: dict[str, ModelPrice] = {
         cache_write_multiplier=1.0,
         max_priced_prompt_tokens=_OPENAI_TIER,
     ),
+    # The -pro models list no cached-input rate on the page, so cache reads stay unpriced.
+    "gpt-5.5-pro": _openai(
+        30.0,
+        None,
+        180.0,
+        cache_write_multiplier=1.0,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+    ),
+    "gpt-5.4-pro": _openai(
+        30.0,
+        None,
+        180.0,
+        cache_write_multiplier=1.0,
+        max_priced_prompt_tokens=_OPENAI_TIER,
+    ),
+    # The page shows no long-context columns for these two, so no tier is recorded.
+    "gpt-5.4-mini": _openai(0.75, 0.075, 4.50, cache_write_multiplier=1.0),
+    "gpt-5.4-nano": _openai(0.20, 0.02, 1.25, cache_write_multiplier=1.0),
     "gpt-4o": _openai(2.50, 1.25, 10.0, cache_write_multiplier=1.0),
     "gpt-4o-mini": _openai(0.15, 0.075, 0.60, cache_write_multiplier=1.0),
-    "o1": _openai(15.0, 7.50, 60.0, cache_write_multiplier=1.0),
-    "gpt-3.5-turbo": _openai(0.50, None, 1.50, cache_write_multiplier=1.0),
+    # o1 and gpt-3.5-turbo are not on OpenAI's pricing page on 2026-12-19; see
+    # ``_PREVIOUS_SWEEP_CHECKED``.
+    "o1": _openai(
+        15.0,
+        7.50,
+        60.0,
+        cache_write_multiplier=1.0,
+        checked=_PREVIOUS_SWEEP_CHECKED,
+        note_suffix="; not on the vendor page at the 2026-12-19 sweep, rate unverified",
+    ),
+    "gpt-3.5-turbo": _openai(
+        0.50,
+        None,
+        1.50,
+        cache_write_multiplier=1.0,
+        checked=_PREVIOUS_SWEEP_CHECKED,
+        note_suffix="; not on the vendor page at the 2026-12-19 sweep, rate unverified",
+    ),
     # --- Google Gemini: input, output, cache read ---
-    "gemini-4-argon": _gemini(2.0, 10.0, 0.10, _ARGON_PROMO),
+    # --- Gemini 4: no prompt-length tier on any of these (1M-token unified context). ---
+    "gemini-4-carbon": _gemini(4.0, 20.0, 0.20, _GEMINI_4_CACHE_WRITE_NOTE),
+    "gemini-4-argon": _gemini(4.0, 20.0, 0.20, _ARGON_NOTE),
+    "gemini-4-neon": _gemini(3.0, 15.0, 0.15, _GEMINI_4_CACHE_WRITE_NOTE),
+    # The id is "gemini-helium", with no "4": that is what the page and the API call it.
+    # litellm has no entry for it, so this rate rests on Google's page alone (one source).
+    "gemini-helium": _gemini(
+        1.50,
+        7.50,
+        0.075,
+        "single source: litellm has no entry for this model, rate is from the vendor page "
+        "only; " + _GEMINI_4_CACHE_WRITE_NOTE,
+    ),
+    "gemini-4-hydrogen": _gemini(1.50, 7.50, 0.075, _GEMINI_4_CACHE_WRITE_NOTE),
     "gemini-3.8-flash": _gemini(0.75, 3.75, 0.075, _PROMO),
-    # Not on the pricing page on 2026-10-19; see ``_GEMINI_UNLISTED_CHECKED``.
-    "gemini-3.7-flash": _gemini(0.75, 3.75, 0.075, _PROMO, checked=_GEMINI_UNLISTED_CHECKED),
+    # Not on the pricing page at the 2026-10-19 sweep or since; see
+    # ``_GEMINI_UNLISTED_CHECKED``. Google routes requests to gemini-3.8-flash at the same
+    # rates, so the rate is unchanged in effect.
+    "gemini-3.7-flash": _gemini(
+        0.75,
+        3.75,
+        0.075,
+        _PROMO + "; deprecated, requests are routed to gemini-3.8-flash",
+        checked=_GEMINI_UNLISTED_CHECKED,
+    ),
     "gemini-3.6-flash": _gemini(0.75, 3.75, 0.075, _PROMO),
-    "gemini-3.5-flash": _gemini(1.50, 9.0, 0.15, checked=_GEMINI_UNLISTED_CHECKED),
+    # Deprecated and routed to gemini-3.6-flash, whose rate is lower than the one here.
+    # Google's text does not say what rate a routed 3.5 request bills at, so this stays.
+    "gemini-3.5-flash": _gemini(
+        1.50,
+        9.0,
+        0.15,
+        "deprecated, requests are routed to gemini-3.6-flash (promotional $0.75 / $3.75 / "
+        "$0.075 until 2026-12-31); the page does not say which rate a routed request bills "
+        "at, so this row is unverified and may overstate",
+        checked=_GEMINI_UNLISTED_CHECKED,
+    ),
     "gemini-3.5-flash-lite": _gemini(0.30, 2.50, 0.03),
-    "gemini-2.5-flash": _gemini(0.30, 2.50, 0.03),
+    # Deprecated 2026-12-01 and no longer on the pricing page. Google says requests route to
+    # gemini-3.5-flash-lite "at Gemini 3.5 Flash-Lite rates", which are identical to these.
+    "gemini-2.5-flash": _gemini(
+        0.30,
+        2.50,
+        0.03,
+        "deprecated 2026-12-01: requests are routed to gemini-3.5-flash-lite at its rates "
+        "($0.30 / $2.50 / $0.03), the same as here; no longer on the pricing page",
+        checked=_PREVIOUS_SWEEP_CHECKED,
+    ),
     "gemini-2.5-flash-lite": _gemini(0.10, 0.40, 0.01),
+    # Deprecated 2026-12-01 and no longer on the pricing page. Google says requests route to
+    # gemini-3.8-flash "at Gemini 3.8 Flash rates" ($0.75 / $3.75 / $0.075 through
+    # 2026-12-31, doubling after), so the rate below very likely overstates the bill. It is
+    # left as it was, with its old date, until a decision is made; see docs/decisions.md.
     "gemini-2.5-pro": _gemini(
         1.25,
         10.0,
         0.125,
         "rates for prompts up to 200k tokens; above that input is $2.50, output $15 "
-        "and cache read $0.25",
+        "and cache read $0.25. Deprecated 2026-12-01: Google routes requests to "
+        "gemini-3.8-flash at its rates, which are lower; no longer on the pricing page, "
+        "so this row is unverified and likely overstates",
         max_priced_prompt_tokens=_GEMINI_PRO_TIER,
+        checked=_PREVIOUS_SWEEP_CHECKED,
     ),
 }
 
@@ -372,7 +528,7 @@ PRICES: dict[str, ModelPrice] = {
 # these ids are not unique to relax.ai. Mistral-7b-embedding is left out: embeddings do not
 # go through ``complete()``.
 RELAX_PRICES: dict[str, ModelPrice] = {
-    "deepseek-v4-pro": _relax(1.17, 2.33),
+    "deepseek-v4-pro": _relax(1.25, 2.60),
     "deepseek-v41-flash": _relax(0.18, 0.72),
     "nemotron-3-super": _relax(0.22, 0.67),
     "muse-glimmer-30b": _relax(0.18, 0.66),
