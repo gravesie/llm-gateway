@@ -79,6 +79,12 @@ _CHECKED = "2026-10-19"
 # that did not happen.
 _GEMINI_UNLISTED_CHECKED = "2026-09-07"
 
+# gpt-5.6-sol was corrected on its own, outside a sweep: OpenAI's page read $5 / $0.50 /
+# $30 on this date where the table (last checked 2026-10-19) had $4 / $0.40 / $20, and
+# litellm's catalogue agreed with the page. Only the OpenAI standard-tier rows were
+# re-read, and only this row differed; the rest of the table keeps ``_CHECKED``.
+_GPT_5_6_SOL_CHECKED = "2026-12-19"
+
 # relax.ai publishes one table, in pounds sterling, with input and output rates only: no
 # cached-input or cache-write rate, and no prompt-length tier. The raw page was read on
 # ``_RELAX_CHECKED`` and the currency confirmed from its bytes (U+00A3), not from a
@@ -165,6 +171,7 @@ def _openai(
     *,
     cache_write_multiplier: float,
     max_priced_prompt_tokens: int | None = None,
+    checked: str = _CHECKED,
 ) -> ModelPrice:
     return ModelPrice(
         input_usd_per_mtok=input_rate,
@@ -172,7 +179,7 @@ def _openai(
         cache_read_usd_per_mtok=cached_rate,
         cache_write_usd_per_mtok=input_rate * cache_write_multiplier,
         source_url=_OPENAI_SOURCE,
-        checked=_CHECKED,
+        checked=checked,
         note=(
             "cache write = "
             + (
@@ -301,11 +308,12 @@ PRICES: dict[str, ModelPrice] = {
         max_priced_prompt_tokens=_OPENAI_TIER,
     ),
     "gpt-5.6-sol": _openai(
-        4.0,
-        0.40,
-        20.0,
+        5.0,
+        0.50,
+        30.0,
         cache_write_multiplier=1.25,
         max_priced_prompt_tokens=_OPENAI_TIER,
+        checked=_GPT_5_6_SOL_CHECKED,
     ),
     "gpt-5.6-terra": _openai(
         2.0,

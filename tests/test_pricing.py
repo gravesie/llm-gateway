@@ -216,6 +216,10 @@ class TestLongContextTiers:
 # a rate is unverified; do it only when the page genuinely has no row.
 UNLISTED_ON_VENDOR_PAGE = {"gemini-3.7-flash", "gemini-3.5-flash"}
 
+# Rows corrected on their own date, outside a sweep, after the vendor page and litellm both
+# disagreed with the table. Each carries its own re-check date; the rest keep the sweep date.
+RECHECKED_ON_OWN_DATE = {"gpt-5.6-sol": pricing._GPT_5_6_SOL_CHECKED}
+
 
 class TestNewModels2026_10:
     """Rates added by the 2026-10-19 sweep, each read from the vendor page and agreeing
@@ -302,12 +306,22 @@ class TestProvenance:
     def test_every_rate_carries_a_source_and_a_date(self):
         for name, price in pricing.PRICES.items():
             assert price.source_url.startswith("https://"), name
-            expected = (
-                pricing._GEMINI_UNLISTED_CHECKED
-                if name in UNLISTED_ON_VENDOR_PAGE
-                else pricing._CHECKED
-            )
+            if name in RECHECKED_ON_OWN_DATE:
+                expected = RECHECKED_ON_OWN_DATE[name]
+            elif name in UNLISTED_ON_VENDOR_PAGE:
+                expected = pricing._GEMINI_UNLISTED_CHECKED
+            else:
+                expected = pricing._CHECKED
             assert price.checked == expected, name
+
+    def test_gpt_5_6_sol_matches_the_2026_12_19_page(self):
+        price = pricing.PRICES["gpt-5.6-sol"]
+        assert (
+            price.input_usd_per_mtok,
+            price.cache_read_usd_per_mtok,
+            price.cache_write_usd_per_mtok,
+            price.output_usd_per_mtok,
+        ) == (5.0, 0.50, 6.25, 30.0)
 
     def test_the_table_agrees_with_litellms_independent_catalogue(self):
         """Cross-check against a second source to catch transcription errors.
