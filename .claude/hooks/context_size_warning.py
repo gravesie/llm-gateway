@@ -1,50 +1,72 @@
 #!/usr/bin/env python3
-"""Stop hook: once a session's context passes a size, block once and ask for a hand-off.
+"""Stop and PostToolUse hook: tell Claude, inside a turn, when a session's context is too big.
 
-HS3 (docs/hs3-context-size-warning-plan-V0-1.md). The heaviest-sessions analysis
+HS3 (docs/hs3-context-size-warning-plan-V0-1.md), extended by SQ8
+(docs/sq8-context-hand-off-plan-V0-1.md). The heaviest-sessions analysis
 (eval/heaviest-sessions-2026-10-19/README.md section 3) found the sessions past 300k
 context holding about 70% of a week's fresh tokens, because every turn re-reads all of it.
-Pete chose a global end-of-turn hook: at the threshold it blocks the turn once and tells
-Claude to finish the step it is on, write the hand-off and give Pete the opening message
-for a fresh session. Pete sees a one-line note on every turn at or past the threshold, and
-nothing below it.
+HS3 told Claude once, when a turn ended. A long autonomous turn never ended, so it never
+heard (UX-3 build: 368k). SQ8 adds the same check after every tool call, so the instruction
+arrives inside the turn, and a second, earlier level so the hand-off can be planned.
 
-LOCAL: THE PLUGIN. The master copy and its self-test live in dev-process; the hook ships in
-the `dev-process` plugin (plugin/hooks/hooks.json registers it under `Stop`), so a merge with
-a plugin version bump is the release. Record: docs/doctrine/claude-config-under-git.md.
-
-CLOUD: CARRIED. The plugin does not load in a cloud session (CC11b), so since CC11c this file
-is also registered verbatim in .claude/distribution.json (target `.claude/hooks/`), and the
-carried stop_gate.py runs it when `CLAUDE_CODE_REMOTE` is `true`. It is not registered in any
-adopter's settings.json. Record: docs/doctrine/cloud-sessions.md.
+THREE LEVELS (`--threshold`, `--warn`, `--every`; defaults 300k, two thirds of the
+threshold = 200k, and 50k):
+  * WARN, at `--warn`: PostToolUse returns `additionalContext` once -- estimate what is left,
+    and if it will not fit before the hand-off mark, plan to hand off at the end of this step;
+    do not start a long new step. Stop never claims it; at or past warn it shows Pete a
+    one-line note each turn.
+  * HAND-OFF, at `--threshold`: whichever of PostToolUse and Stop sees it first blocks, once,
+    with the hand-off instruction. A later event in the same crossing only shows the note.
+  * AGAIN, every further `--every` (350k, 400k, ...): blocks once per mark, same reason.
 
 CONTEXT SIZE is `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of the
 LAST main-thread assistant entry in the transcript -- the formula of
 eval/heaviest-sessions-2026-10-19/loop_split.py. The last, not the peak: after /compact the
-context really is smaller. Subagent entries (`isSidechain: true`) are skipped; a subagent's
-context is not the session's. An entry whose three fields sum to zero is skipped too: the
-app writes synthetic assistant entries (an interrupt, an API error) with all-zero usage, and
-reading one as "context is 0" would delete the marker and re-arm the block mid-session.
-Only the tail of the file is read (TAIL_CHUNK_BYTES, doubling up to the whole file when no
-usage line is found), so a 20 MB transcript costs milliseconds.
+context really is smaller. While a tool runs, that last entry is the tool call itself, with
+its usage (SQ8 plan, fact 1), so PostToolUse sees the live size. Subagent entries
+(`isSidechain: true`) are skipped; a subagent's context is not the session's. An entry whose
+three fields sum to zero is skipped too: the app writes synthetic assistant entries (an
+interrupt, an API error) with all-zero usage, and reading one as "context is 0" would delete
+the markers and re-arm every level mid-session. Only the tail of the file is read
+(TAIL_CHUNK_BYTES, doubling up to the whole file when no usage line is found): this runs
+after every tool call, so the read is kept small.
 
-BLOCKS ONCE PER CROSSING. Crossing the threshold claims a marker file per session_id with
-`O_CREAT | O_EXCL`, the first_prompt_time.py pattern; only the turn that creates it blocks.
-A turn back below the threshold deletes it, so a session that compacts and grows again is
-told again. The hook never blocks without a recorded claim, so it cannot block twice for one
-crossing and never approaches the harness's consecutive-block cap (8,
-docs/doctrine/harness-limits.md).
+CLAIMS ONCE PER MARK. Each level claims its own marker file per session_id with
+`O_CREAT | O_EXCL` (`<session>.<tokens>.marker`, the first_prompt_time.py pattern), and only
+the event that creates it speaks. Every event first deletes this session's markers above the
+current size, so a session that compacts and grows again is told again, and a drop from 420k
+to 320k re-arms 350k and 400k. The hook never blocks without a recorded claim, so it cannot
+block twice for one mark and never approaches the harness's consecutive-block cap (8,
+docs/doctrine/harness-limits.md). The marker names carry the raw token mark, not whole
+thousands, because the live check and the self-test run at 20k and 1k.
+
+PostToolUse IS SILENT UNLESS IT CLAIMS. It runs after every successful tool call, so a note per
+call would be noise: a failure to read the transcript, a bad argument, an unusable session_id
+or a marker that cannot be written shows on the next Stop and not here. A PostToolUse call made
+by a subagent (the payload carries `agent_id`) is skipped: its transcript_path is not
+documented, and a claim spent on a subagent would be spent on the wrong context.
 
 `stop_hook_active` IS IGNORED, deliberately, unlike stop_gate.py. If the turn gate blocked
 the same turn, the next stop carries that flag, and honouring it would skip a real first
-crossing. The marker is this hook's own once-only guard.
+crossing. The markers are this hook's own once-only guard.
 
-FAILS OPEN, VISIBLY. No transcript, no usage line, a bad argument, an unusable session_id, a
-marker that cannot be written, or any exception: a `systemMessage` saying so and "Not
-blocking", exit 0. Always exit 0 -- an exit 2 from a Stop hook blocks the turn, and a crash
-must never do that.
+FAILS OPEN, VISIBLY (on Stop). No transcript, no usage line, a bad argument, an unusable
+session_id, a marker that cannot be written, or any exception: a `systemMessage` saying so
+and "Not blocking", exit 0. Always exit 0 -- an exit 2 from a Stop hook blocks the turn, and
+a crash must never do that.
 
-    python context_size_warning.py --threshold 300000 < stop-payload.json
+LOCAL: THE PLUGIN. The master copy and its self-test live in dev-process; the hook ships in
+the `dev-process` plugin (plugin/hooks/hooks.json registers it under `Stop` and, since SQ8,
+under `PostToolUse` for every tool), so a merge with a plugin version bump is the release.
+Record: docs/doctrine/claude-config-under-git.md.
+
+CLOUD: CARRIED. The plugin does not load in a cloud session (CC11b), so since CC11c this file
+is also registered verbatim in .claude/distribution.json (target `.claude/hooks/`), and the
+carried stop_gate.py runs it when `CLAUDE_CODE_REMOTE` is `true`, on Stop, with `--threshold`
+only -- the other two arguments keep their defaults. It is not registered in any adopter's
+settings.json, and there is no PostToolUse in cloud. Record: docs/doctrine/cloud-sessions.md.
+
+    python context_size_warning.py --threshold 300000 [--warn 200000] [--every 50000] < payload.json
 """
 
 from __future__ import annotations
@@ -54,20 +76,33 @@ import os
 import re
 import sys
 import tempfile
+from typing import NamedTuple
 
 DEFAULT_THRESHOLD = 300_000
+DEFAULT_EVERY = 50_000
 
 # Module constants rather than literals so the self-test can point them at temp values.
 MARKER_DIRECTORY = os.path.join(tempfile.gettempdir(), "claude-context-warning")
-TAIL_CHUNK_BYTES = 4 * 1024 * 1024
+# Cut from 4 MB by SQ8: this runs after every tool call. The chunk doubles when needed.
+TAIL_CHUNK_BYTES = 256 * 1024
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-THRESHOLD_PATTERN = re.compile(r"^[0-9]+$")
+TOKEN_COUNT_PATTERN = re.compile(r"[0-9]+")
 USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+OPTIONS = ("--threshold", "--warn", "--every")
+HANDLED_EVENTS = ("Stop", "PostToolUse")
 
 
 class HookInputError(Exception):
     """An input this hook cannot work with. The message is shown to Pete as-is."""
+
+
+class Limits(NamedTuple):
+    """The three levels, in tokens: warn <= threshold; marks repeat every `every` after it."""
+
+    threshold: int
+    warn: int
+    every: int
 
 
 def did_not_run(why: str) -> dict:
@@ -81,20 +116,32 @@ def thousands(tokens: int) -> str:
     return f"{tokens / 1000:.1f}k"
 
 
-def parse_threshold(argv: list[str]) -> int:
-    """Read `--threshold <tokens>` from argv. Absent means the default.
+def parse_arguments(argv: list[str]) -> Limits:
+    """Read `--threshold`, `--warn` and `--every`, each `<tokens>`, each at most once.
 
-    Hand-rolled rather than argparse: argparse exits 2 on a bad argument, and an exit 2
-    from a Stop hook blocks the turn.
+    Absent means the default: 300k, two thirds of the threshold, 50k. Hand-rolled rather
+    than argparse: argparse exits 2 on a bad argument, and an exit 2 from a Stop hook blocks
+    the turn.
     """
-    if not argv:
-        return DEFAULT_THRESHOLD
-    if len(argv) != 2 or argv[0] != "--threshold":
-        raise HookInputError(f"expected '--threshold <tokens>', got {' '.join(argv)!r}")
-    raw = argv[1]
-    if not THRESHOLD_PATTERN.match(raw) or int(raw) <= 0:
-        raise HookInputError(f"--threshold must be a positive whole number, got {raw!r}")
-    return int(raw)
+    if len(argv) % 2:
+        raise HookInputError(
+            "expected pairs of '--threshold|--warn|--every <tokens>', got " + " ".join(argv)
+        )
+    given: dict[str, int] = {}
+    for index in range(0, len(argv), 2):  # not zip(strict=): hooks run on older Pythons too
+        option, raw = argv[index], argv[index + 1]
+        if option not in OPTIONS:
+            raise HookInputError(f"unknown option {option!r}; expected one of {', '.join(OPTIONS)}")
+        if option in given:
+            raise HookInputError(f"{option} given twice")
+        if not TOKEN_COUNT_PATTERN.fullmatch(raw) or int(raw) <= 0:
+            raise HookInputError(f"{option} must be a positive whole number, got {raw!r}")
+        given[option] = int(raw)
+    threshold = given.get("--threshold", DEFAULT_THRESHOLD)
+    warn = given.get("--warn", max(1, threshold * 2 // 3))
+    if warn > threshold:
+        raise HookInputError(f"--warn {warn} must not be above --threshold {threshold}")
+    return Limits(threshold, warn, given.get("--every", DEFAULT_EVERY))
 
 
 def context_size_of_line(raw: bytes) -> int | None:
@@ -147,53 +194,138 @@ def last_context_size(transcript_path: str) -> int | None:
             chunk *= 2
 
 
-def marker_path(session_id: str) -> str:
-    return os.path.join(MARKER_DIRECTORY, f"{session_id}.marker")
+def marker_path(session_id: str, mark: int) -> str:
+    return os.path.join(MARKER_DIRECTORY, f"{session_id}.{mark}.marker")
 
 
-def claim_marker(session_id: str) -> str:
+def claim_marker(session_id: str, mark: int) -> str:
     """Atomically record this crossing. Returns 'claimed', 'exists', or an error message."""
+    path = marker_path(session_id, mark)
     try:
         os.makedirs(MARKER_DIRECTORY, exist_ok=True)
-        descriptor = os.open(marker_path(session_id), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        if os.path.isfile(marker_path(session_id)):
+        if os.path.isfile(path):
             return "exists"
-        return f"{marker_path(session_id)} exists but is not a file"
+        return f"{path} exists but is not a file"
     except OSError as exc:
         return f"{exc.strerror or exc!r} ({exc.filename or MARKER_DIRECTORY})"
     os.close(descriptor)
     return "claimed"
 
 
-def release_marker(session_id: str) -> str | None:
-    """Delete this session's marker so the next crossing blocks. Returns an error or None."""
+def release_markers_above(session_id: str, size: int) -> str | None:
+    """Delete this session's markers for marks above `size`, so the next crossing speaks.
+
+    Returns an error or None. Another session's markers, and a legacy `<session>.marker`
+    from before SQ8, are never matched.
+    """
+    own = re.compile(rf"{re.escape(session_id)}\.([0-9]+)\.marker")
     try:
-        os.remove(marker_path(session_id))
-    except FileNotFoundError:
-        return None
+        names = os.listdir(MARKER_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # no marker directory yet: nothing to release
     except OSError as exc:
-        return f"{exc.strerror or exc!r} ({exc.filename or marker_path(session_id)})"
+        return f"{exc.strerror or exc!r} ({exc.filename or MARKER_DIRECTORY})"
+    for name in names:
+        match = own.fullmatch(name)
+        if match is None or int(match.group(1)) <= size:
+            continue
+        try:
+            os.remove(os.path.join(MARKER_DIRECTORY, name))
+        except FileNotFoundError:
+            continue  # another event of the same session got there first
+        except OSError as exc:
+            return f"{exc.strerror or exc!r} ({exc.filename or name})"
     return None
 
 
-def block_reason(size: int, threshold: int) -> str:
-    n, t = thousands(size), thousands(threshold)
+def hand_off_mark(size: int, limits: Limits) -> int:
+    """The highest hand-off mark at or below `size`: the threshold, then every `every` after."""
+    return limits.threshold + (size - limits.threshold) // limits.every * limits.every
+
+
+def warn_context(size: int, limits: Limits) -> str:
+    n, w, t = thousands(size), thousands(limits.warn), thousands(limits.threshold)
     return (
-        f"This session's context is {n} tokens, past the {t} mark, and every further turn "
-        "re-reads all of it. Finish the step you are on; do not start a new one. Then write "
-        "the hand-off: if this project uses wrap-session, run it; otherwise say where the "
-        "work stands. End by giving Pete the opening message for a fresh session. This "
-        f"blocks once; it will not block again unless the context drops below {t} and "
-        "crosses it again."
+        f"Context check: this session is at {n} tokens, past the {w} mark. Every tool call "
+        f"re-reads all of it, and a session hands off at {t}. Estimate what is left of the "
+        f"unit. If it will not fit before {t}, plan to hand off at the end of the step you "
+        "are on, as a same-unit continuation: commit and push, add a Progress section to the "
+        "unit's plan, then wrap-session with the continuation baton. Do not start a long new "
+        "step. This is said once."
     )
 
 
-def note_to_pete(size: int, threshold: int) -> str:
-    return f"Context {thousands(size)}, past {thousands(threshold)}: wrap this session."
+def block_reason(size: int, mark: int, limits: Limits) -> str:
+    n, m, e = thousands(size), thousands(mark), thousands(limits.every)
+    return (
+        f"This session's context is {n} tokens, past the {m} mark, and every further tool "
+        "call re-reads all of it. Finish the step you are on; do not start a new one. Commit "
+        "and push the work so far (a work-in-progress commit says what is unfinished). Add a "
+        "`## Progress (session N, date)` section to the unit's plan: what is done, what is in "
+        "flight, the next real step, what was learnt; commit and push. Then run "
+        "`git switch --detach` and run wrap-session with a same-unit continuation baton "
+        "(`Unit: <ID>`, then `Continue <ID> from <plan path>, section \"Progress\". Branch "
+        "<b>, PR #n (or none yet).`); `go` starts it. If only the merge is left, offer the "
+        "merge go instead. Do not open the pull request just to hand off. This blocks once "
+        f"per mark; it speaks again at every further {e}, and again if the context drops "
+        f"below {m} and crosses it again."
+    )
 
 
-def evaluate(payload: object, threshold: int) -> dict | None:
+def note_to_pete(size: int, mark: int) -> str:
+    return f"Context {thousands(size)}, past {thousands(mark)}: hand off to a fresh session."
+
+
+def warn_note_to_pete(size: int, limits: Limits) -> str:
+    return f"Context {thousands(size)}, past {thousands(limits.warn)}: plan the hand-off."
+
+
+def level_document(event: str, session_id: str, size: int, limits: Limits) -> dict | None:
+    """What this event says at this size, claiming the level's marker. None is silence.
+
+    PostToolUse speaks only when it claims; Stop also shows Pete a note for a level that is
+    already claimed, and says so when a marker cannot be written.
+    """
+    if size < limits.warn:
+        return None
+
+    if size < limits.threshold:
+        if event != "Stop":
+            claim = claim_marker(session_id, limits.warn)
+            if claim != "claimed":
+                return None  # claimed already, or unwritable: the next Stop says which
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": warn_context(size, limits),
+                },
+                "systemMessage": warn_note_to_pete(size, limits),
+            }
+        return {"systemMessage": warn_note_to_pete(size, limits)}  # Stop claims nothing
+
+    mark = hand_off_mark(size, limits)
+    claim = claim_marker(session_id, mark)
+    if claim == "claimed":
+        return {
+            "decision": "block",
+            "reason": block_reason(size, mark, limits),
+            "systemMessage": note_to_pete(size, mark),
+        }
+    if event != "Stop":
+        return None
+    if claim == "exists":
+        return {"systemMessage": note_to_pete(size, mark)}
+    return {
+        "systemMessage": (
+            f"{note_to_pete(size, mark)} (Could not record the warning: {claim}. "
+            "Not blocking.)"
+        )
+    }
+
+
+def evaluate(payload: object, limits: Limits) -> dict | None:
     """Return the JSON document to print, or None to stay silent.
 
     Kept separate from main() so the self-test can drive the decision path without a
@@ -201,64 +333,61 @@ def evaluate(payload: object, threshold: int) -> dict | None:
     """
     if not isinstance(payload, dict):
         return did_not_run("the hook input was not a JSON object")
-    if payload.get("hook_event_name") != "Stop":
+    event = payload.get("hook_event_name")
+    if event not in HANDLED_EVENTS:
         return None
+    if event == "PostToolUse" and payload.get("agent_id"):
+        return None  # a subagent's tool call: not this session's context to act on
+
+    def failure(why: str) -> dict | None:
+        """A reason this hook cannot run. PostToolUse stays silent; the next Stop says it."""
+        return did_not_run(why) if event == "Stop" else None
 
     session_id = payload.get("session_id")
     if not isinstance(session_id, str) or not SESSION_ID_PATTERN.match(session_id):
-        return did_not_run(f"session_id {session_id!r} is not usable as a file name")
+        return failure(f"session_id {session_id!r} is not usable as a file name")
 
     transcript_path = payload.get("transcript_path")
     if not isinstance(transcript_path, str) or not transcript_path:
-        return did_not_run("the hook input has no transcript_path")
+        return failure("the hook input has no transcript_path")
     try:
         size = last_context_size(transcript_path)
     except OSError as exc:
-        return did_not_run(f"could not read the transcript ({exc.strerror or exc!r})")
+        return failure(f"could not read the transcript ({exc.strerror or exc!r})")
     if size is None:
-        return did_not_run("the transcript records no context size yet")
+        return failure("the transcript records no context size yet")
 
-    if size < threshold:
-        problem = release_marker(session_id)
-        if problem:
-            return {
-                "systemMessage": (
-                    f"Context-size warning could not re-arm: {problem}. The next crossing of "
-                    f"{thousands(threshold)} will show a note but not block."
-                )
-            }
-        return None
-
-    claim = claim_marker(session_id)
-    if claim == "claimed":
+    problem = release_markers_above(session_id, size)
+    document = level_document(event, session_id, size, limits)
+    if document is None and problem and event == "Stop":
         return {
-            "decision": "block",
-            "reason": block_reason(size, threshold),
-            "systemMessage": note_to_pete(size, threshold),
+            "systemMessage": (
+                f"Context-size warning could not re-arm: {problem}. The next crossing of "
+                f"{thousands(limits.warn)} will show a note but not block."
+            )
         }
-    if claim == "exists":
-        return {"systemMessage": note_to_pete(size, threshold)}
-    return {
-        "systemMessage": (
-            f"{note_to_pete(size, threshold)} (Could not record the warning: {claim}. "
-            "Not blocking.)"
-        )
-    }
+    return document
+
+
+def failed_run(payload: object, why: str) -> dict | None:
+    """A visible note, except on PostToolUse, which stays silent (the next Stop says it)."""
+    quiet = isinstance(payload, dict) and payload.get("hook_event_name") == "PostToolUse"
+    return None if quiet else did_not_run(why)
 
 
 def run(argv: list[str], stdin_text: str) -> dict | None:
     """The whole hook, inputs to output, with every failure turned into a visible note."""
+    payload: object = None
     try:
-        threshold = parse_threshold(argv)
         try:
             payload = json.loads(stdin_text)
         except ValueError:
             return did_not_run("the hook input was not JSON")
-        return evaluate(payload, threshold)
+        return evaluate(payload, parse_arguments(argv))
     except HookInputError as exc:
-        return did_not_run(str(exc))
+        return failed_run(payload, str(exc))
     except Exception as exc:  # noqa: BLE001 -- fail open on anything, but say so
-        return did_not_run(f"unexpected error {exc!r}")
+        return failed_run(payload, f"unexpected error {exc!r}")
 
 
 def main() -> None:
