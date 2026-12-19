@@ -81,6 +81,14 @@ can reach the cost record unflagged; if it can, that is a follow-up, not part of
 
 **7. relax.ai** — re-read the raw page; five rows last read 2026-10-19.
 
+## litellm cross-check, run in the plan session (installed litellm, `model_cost`)
+Agrees with the pages: Argon $4 / $20 / $0.20 (`gemini/` and `vertex_ai/` entries), Carbon,
+Neon and Hydrogen, Fable 5.2 and Mythos 5.2 ($8 / $40 / $0.20), `gpt-6.2-sol`,
+`gpt-6.2-astra`, `gpt-6.1-terra`. litellm has NO entry for Gemini Helium or `gpt-6.3-astra`:
+those two rest on the vendor page alone (one source, say so in the note). Bare `claude-*` and
+`gpt-*` keys exist; Gemini keys are `gemini/<id>` only, so the build session must look up
+Gemini under that prefix or it will wrongly report "no litellm entry".
+
 ## Parts (one session each; the plan names what each reads)
 1. **Build, Sonnet** — all of the below, in order, one session (~110k expected):
    a. Gemini first (items 1-4): edit rows, add four models, update tests that pin the
