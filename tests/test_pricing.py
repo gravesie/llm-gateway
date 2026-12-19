@@ -220,6 +220,16 @@ UNLISTED_ON_VENDOR_PAGE = {"gemini-3.7-flash", "gemini-3.5-flash"}
 # disagreed with the table. Each carries its own re-check date; the rest keep the sweep date.
 RECHECKED_ON_OWN_DATE = {"gpt-5.6-sol": pricing._GPT_5_6_SOL_CHECKED}
 
+# Rows last audited at the 2026-10-19 sweep and absent from the vendor pages read on
+# 2026-12-19, so the December sweep could not re-audit them and their date stays put.
+UNLISTED_SINCE_LAST_SWEEP = {
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "claude-haiku-3-5",
+    "o1",
+    "gpt-3.5-turbo",
+}
+
 
 class TestNewModels2026_10:
     """Rates added by the 2026-10-19 sweep, each read from the vendor page and agreeing
@@ -278,7 +288,7 @@ class TestNewModels2026_10:
     @pytest.mark.parametrize(
         ("model", "rates"),
         [
-            ("gemini-4-argon", (2.0, 10.0, 0.10)),
+            ("gemini-4-argon", (4.0, 20.0, 0.20)),
             ("gemini-3.5-flash-lite", (0.30, 2.50, 0.03)),
         ],
     )
@@ -310,6 +320,8 @@ class TestProvenance:
                 expected = RECHECKED_ON_OWN_DATE[name]
             elif name in UNLISTED_ON_VENDOR_PAGE:
                 expected = pricing._GEMINI_UNLISTED_CHECKED
+            elif name in UNLISTED_SINCE_LAST_SWEEP:
+                expected = pricing._PREVIOUS_SWEEP_CHECKED
             else:
                 expected = pricing._CHECKED
             assert price.checked == expected, name
