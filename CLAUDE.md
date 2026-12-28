@@ -1,9 +1,20 @@
 # llm-gateway: project development rules
 
+<!-- dev-process:plugin-notice:start -->
+## Process rules in this project (read first)
+
+This project takes its process rules, hooks and build loop from the dev-process plugin
+(switch: `.claude/dev-process.json`). If the operating principles are not in your context (a
+cloud session does not load the plugin, and a plugin that failed to load on the PC looks the
+same), say so first, work on a branch, open a pull request, and never merge or deploy. CI still
+runs; the Flow merge acts only on `loop/`, `flow/` and `release/` branches. A
+checkout behind `main` is never a question for Pete: with a clean tree, `git fetch origin` then
+`git merge --ff-only origin/main`; otherwise read from `origin/main`, carry on, mention it once.
+<!-- dev-process:plugin-notice:end -->
+
 The process rules (deploy contract, escalation list, Flow pointer, planning, verifying,
-session shape) are in `.claude/rules/dev-process.md`, carried verbatim from dev-process and
-loaded every session. Never edit that copy. This file holds only this project's facts and
-rules; it may add stops but never remove one.
+session shape) come from the dev-process plugin (see the notice above). This file holds only
+this project's facts and rules; it may add stops but never remove one.
 
 ## Verifying a change
 
@@ -43,14 +54,6 @@ fallback to a direct provider call.
 **Cost figures are the product.** A bug that misattributes spend is as serious as one that
 crashes. The only reason this library exists is to be believed.
 
-`.claude/hooks/stop_gate.py`, a Stop hook, checks two turn-level invariants at the end of
-every turn: the work is on a branch rather than on `main`, and the branch's first commit
-is the plan, on its own, before any code (matching `docs/*plan*.md`, or carrying a
-`Plan-exempt: <reason>` trailer). Those are the two things that make an unwatched session
-recoverable — if it dies, `main` is clean and the intent is in git. It blocks exactly once
-per stop-chain and then lets the turn end, so it is one recorded nudge, not a wall. It
-does not judge whether the code is correct; nothing deterministic can.
-
 What a fresh worktree needs beyond the checkout itself is in "Fresh worktree" below.
 
 ## Fresh worktree
@@ -76,8 +79,8 @@ do. The old claim that you copy `.env` across was wrong: it was reasoning from p
 have a runtime, and this one does not. Copy a `.env` only to hand-run something against a real
 provider, which is not something the suite ever does.
 
-**Nothing else is missing either.** `.claude/` — hooks, `settings.json`, workflows — is
-tracked, so the guard hook is live in a fresh worktree with no setup. There are no local data
+**Nothing else is missing either.** `.claude/` and the workflows are tracked, so a fresh
+worktree needs no setup for them. There are no local data
 directories to create: `costs/` exists in neither tree, and the cost log is opt-in via
 `LLM_GATEWAY_COST_LOG`. The only untracked thing worth having is the venv, which step two
 builds. Each worktree gets its own, so the editable install resolves to that worktree's `src`
